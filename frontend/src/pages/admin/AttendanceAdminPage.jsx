@@ -282,7 +282,13 @@ const AttendanceAdminPage = () => {
     try {
       const payload = {};
       if (editForm.clockIn) payload.clockIn = witaInputToISO(editForm.clockIn);
-      if (editForm.clockOut) payload.clockOut = witaInputToISO(editForm.clockOut);
+      if (editForm.clockOut) {
+        payload.clockOut = witaInputToISO(editForm.clockOut);
+      } else if (editModal.record.clockOut) {
+        // Jam pulang dikosongkan = batalkan absen pulang, supaya pegawai bisa
+        // absen pulang lagi. Tanpa `null` eksplisit, backend tidak mengubah apa pun.
+        payload.clockOut = null;
+      }
       if (editForm.status) payload.status = editForm.status;
       payload.notes = editForm.notes;
       await updateAttendance(editModal.record.id, payload);
@@ -532,6 +538,19 @@ const AttendanceAdminPage = () => {
               <input type="datetime-local" value={editForm.clockOut}
                 onChange={(e) => setEditForm({ ...editForm, clockOut: e.target.value })}
                 className="w-full px-3 py-2 border border-gray-300 dark:border-gray-600 rounded-md text-sm bg-white dark:bg-gray-700 text-gray-900 dark:text-white" />
+              {editModal.record?.clockOut && (
+                editForm.clockOut ? (
+                  <button type="button"
+                    onClick={() => setEditForm({ ...editForm, clockOut: '' })}
+                    className="mt-1 text-xs text-red-600 dark:text-red-400 hover:underline">
+                    Hapus jam pulang
+                  </button>
+                ) : (
+                  <p className="mt-1 text-xs text-amber-600 dark:text-amber-400">
+                    Jam pulang akan dibatalkan. Pegawai bisa absen pulang lagi (hanya untuk absensi hari ini).
+                  </p>
+                )
+              )}
             </div>
           </div>
           <div>

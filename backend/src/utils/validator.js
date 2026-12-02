@@ -83,7 +83,9 @@ const adminAttendanceQuerySchema = Joi.object({
 
 const updateAttendanceSchema = Joi.object({
   clockIn: Joi.date().iso().optional(),
-  clockOut: Joi.date().iso().optional(),
+  // `null` = admin membatalkan jam pulang (mis. pegawai salah tekan pulang),
+  // supaya pegawai bisa absen pulang lagi. Lihat attendanceService.updateAdmin.
+  clockOut: Joi.date().iso().allow(null).optional(),
   status: Joi.string().valid('PRESENT', 'LATE', 'ABSENT', 'HALF_DAY').optional(),
   notes: Joi.string().max(500).optional().allow('', null),
 });

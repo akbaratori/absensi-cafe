@@ -28,6 +28,26 @@ const appendNote = (existing, extra) => {
   return base ? `${base} | ${extra}` : extra;
 };
 
+/**
+ * Buang catatan klasifikasi yang ditulis `clockOut()`, mis.
+ * "[Setengah Hari: ... | shift 11:00-22:30 | potong jatah libur 1 hari]".
+ * Dipakai saat admin membatalkan jam pulang: klasifikasinya tidak berlaku lagi,
+ * dan clock-out berikutnya akan menulis catatan baru.
+ */
+const CLOCK_OUT_CLASSIFICATION_NOTE = /\[(?:Setengah Hari|Tidak Hadir): [^[\]]*?potong jatah libur 1 hari\]/g;
+const stripClockOutClassificationNote = (notes) => {
+  if (!notes) return notes;
+  return notes
+    .replace(CLOCK_OUT_CLASSIFICATION_NOTE, '')
+    .split(' | ')
+    .map((part) => part.trim())
+    .filter(Boolean)
+    .join(' | ');
+};
+
+/** Catatan yang ditambahkan saat admin membatalkan jam pulang. */
+const CLOCK_OUT_CANCELLED_NOTE = '[Jam pulang dibatalkan oleh admin]';
+
 class AttendanceService {
   /**
    * Resolve shift efektif seorang user pada satu tanggal WITA.
@@ -586,9 +606,20 @@ class AttendanceService {
       throw ErrorCodes.ATTENDANCE_ERRORS.ATTENDANCE_NOT_FOUND;
     }
 
+    // `clockOut: null` = admin membatalkan jam pulang (pegawai salah tekan
+    // pulang). Tanpa alur ini, mengosongkan input tidak mengubah apa pun dan
+    // tombol "Pulang" pegawai tetap mati karena `canClockOut` = !record.clockOut.
+    const clearingClockOut = updates.clockOut === null;
+    if (clearingClockOut && !record.clockOut) {
+      // Tidak ada jam pulang yang perlu dibatalkan — abaikan field ini.
+      updates = { ...updates };
+      delete updates.clockOut;
+    }
+    const cancelClockOut = clearingClockOut && !!record.clockOut;
+
     // Validate updates: ensure clockOut is always after clockIn
     const effectiveClockIn = updates.clockIn || record.clockIn;
-    const effectiveClockOut = updates.clockOut || record.clockOut;
+    const effectiveClockOut = cancelClockOut ? null : (updates.clockOut || record.clockOut);
 
     if (effectiveClockIn && effectiveClockOut) {
       const clockInTime = new Date(effectiveClockIn);
@@ -610,7 +641,36 @@ class AttendanceService {
     }
 
     // Parse status to DB enum if provided
-    const status = updates.status ? parseStatus(updates.status) : undefined;
+    let status = updates.status ? parseStatus(updates.status) : undefined;
+
+    // ── Pembatalan jam pulang ─────────────────────────────────────────────
+    // HALF_DAY / ABSENT umumnya hasil klasifikasi durasi saat clock-out. Bila
+    // jam pulang dibatalkan dan admin tidak memilih status lain (form edit
+    // selalu mengirim status lama), status dikembalikan dari jam masuk:
+    // PRESENT atau LATE terhadap shift efektif hari itu.
+    let cancelExtras = {};
+    if (cancelClockOut) {
+      const currentStatus = record.status;
+      const adminKeptStatus = status === undefined || status === currentStatus;
+      if (adminKeptStatus && (currentStatus === 'HALF_DAY' || currentStatus === 'ABSENT')) {
+        const attConfig = await getAttendanceConfig(prisma);
+        const { shift } = await this.resolveEffectiveShift(record.userId, toWITADateString(record.date));
+        if (shift) {
+          attConfig.workStartTime = shift.startTime;
+          attConfig.workEndTime = shift.endTime;
+        }
+        status = calculateAttendanceStatus(new Date(effectiveClockIn), attConfig).status;
+      }
+
+      const baseNotes = updates.notes !== undefined ? updates.notes : record.notes;
+      cancelExtras = {
+        clockOut: null,
+        clockOutLocation: null,
+        clockOutPhoto: null,
+        clockOutIp: null,
+        notes: appendNote(stripClockOutClassificationNote(baseNotes), CLOCK_OUT_CANCELLED_NOTE),
+      };
+    }
 
     // ── Hitung ulang menit telat bila jam masuk / status ikut diubah ──────
     // Tanpa langkah ini, `lateMinutes` tetap menyimpan angka lama hasil
@@ -635,16 +695,21 @@ class AttendanceService {
       }
     }
 
-    const updatedRecord = await attendanceRepository.update(id, {
+    const updateData = {
       ...updates,
+      ...cancelExtras,
       ...(status && { status }),
       ...(recomputedLateMinutes !== undefined && { lateMinutes: recomputedLateMinutes }),
-    });
+    };
+    const updatedRecord = await attendanceRepository.update(id, updateData);
 
-    // Audit trail: log admin edit
+    // Audit trail: log admin edit. Jam pulang lama ikut tercatat di `before`,
+    // jadi pembatalan jam pulang tetap bisa ditelusuri.
     await auditService.logAttendanceUpdate(adminId, id, {
-      before: { clockIn: record.clockIn, clockOut: record.clockOut, status: record.status },
-      after: updates,
+      before: { clockIn: record.clockIn, clockOut: record.clockOut, status: record.status, lateMinutes: record.lateMinutes },
+      after: cancelClockOut
+        ? { ...updates, clockOut: null, status: updateData.status ?? record.status, lateMinutes: updateData.lateMinutes, clockOutCancelled: true }
+        : updates,
     });
 
     return {
