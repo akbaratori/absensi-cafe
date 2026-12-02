@@ -1,4 +1,4 @@
-const { ErrorCodes } = require('../utils/AppError');
+const { AppError, ErrorCodes } = require('../utils/AppError');
 const attendanceRepository = require('../repositories/attendanceRepository');
 const prisma = require('../utils/database');
 const { getAttendanceConfig, calculateAttendanceStatus, calculateTotalHours, formatLocation, getTodayStart, getTodayEnd, formatStatus, parseStatus, calculateDistance, toWITA, shiftDurationMinutes, getHalfDayThresholdMinutes, addMinutesToTime, getShiftEndInstant, formatDurationMinutes, getPeriodRange, enumerateDateStrings, witaDayBounds } = require('../utils/attendanceHelpers');
@@ -169,6 +169,70 @@ class AttendanceService {
   }
 
   /**
+   * Validasi lokasi untuk absen masuk/pulang.
+   *
+   *   - lokasi wajib dikirim                 -> LOCATION_REQUIRED
+   *   - akurasi GPS > batas (bila dikirim)   -> LOCATION_INACCURATE
+   *   - jarak ke cafe > radius               -> INVALID_LOCATION
+   *
+   * Batas akurasi default = radius geofence; bisa diubah lewat
+   * `gpsMaxAccuracyMeters` (SystemConfig) atau env GPS_MAX_ACCURACY_METERS.
+   * Klien lama yang belum mengirim `accuracy` tetap diterima supaya PWA yang
+   * masih ter-cache tidak langsung gagal absen.
+   *
+   * Pesan error sengaja TIDAK memuat koordinat cafe maupun koordinat pegawai.
+   *
+   * @param {Object} location - { latitude, longitude, accuracy? }
+   * @param {Object} config - hasil getAttendanceConfig
+   * @param {'masuk'|'pulang'} action
+   */
+  validateGeofence(location, config, action) {
+    const hasCoords = location
+      && Number.isFinite(Number(location.latitude))
+      && Number.isFinite(Number(location.longitude))
+      && location.latitude !== null && location.latitude !== ''
+      && location.longitude !== null && location.longitude !== '';
+
+    if (!hasCoords) {
+      throw new AppError(
+        `Izin lokasi diperlukan untuk absensi ${action}. Aktifkan GPS dan izinkan akses lokasi.`,
+        400,
+        'LOCATION_REQUIRED'
+      );
+    }
+
+    const maxDistance = config.radiusMeters || 100;
+    const maxAccuracy = config.gpsMaxAccuracyMeters || maxDistance;
+
+    if (location.accuracy !== undefined && location.accuracy !== null && location.accuracy !== '') {
+      const accuracy = Number(location.accuracy);
+      if (Number.isFinite(accuracy) && accuracy > maxAccuracy) {
+        throw new AppError(
+          `Sinyal GPS kurang akurat (±${Math.round(accuracy)}m, maks ±${maxAccuracy}m). Coba dekat jendela atau di luar ruangan, lalu ulangi.`,
+          400,
+          'LOCATION_INACCURATE'
+        );
+      }
+    }
+
+    const cafeLocation = {
+      latitude: config.cafeLatitude || -6.2088,
+      longitude: config.cafeLongitude || 106.8456,
+    };
+    const distance = calculateDistance(
+      { latitude: Number(location.latitude), longitude: Number(location.longitude) },
+      cafeLocation
+    );
+    if (distance > maxDistance) {
+      throw new AppError(
+        `Terlalu jauh dari cafe untuk absensi ${action}. Jarak: ${Math.round(distance)}m, maks: ${maxDistance}m.`,
+        400,
+        'INVALID_LOCATION'
+      );
+    }
+  }
+
+  /**
    * Clock in user
    */
   async clockIn(userId, location, notes, photo, ipAddress) {
@@ -239,35 +303,15 @@ class AttendanceService {
     // If backup exists, or no ManualOffDay and todaySchedule.isOffDay=false → working day, proceed
 
 
-    // Validate Location (Geofencing)
+    // Validate Location (Geofencing) — lokasi wajib + akurasi GPS diperiksa
     const config = await getAttendanceConfig(prisma);
-    const cafeLocation = {
-      latitude: config.cafeLatitude || -6.2088,
-      longitude: config.cafeLongitude || 106.8456,
-    };
-    const maxDistance = config.radiusMeters || 100; // 100 meters
-
-    if (location && location.latitude && location.longitude) {
-      const distance = calculateDistance(location, cafeLocation);
-      if (distance > maxDistance) {
-        const error = ErrorCodes.ATTENDANCE_ERRORS.INVALID_LOCATION;
-        error.message = `Terlalu jauh! Jarak: ${Math.round(distance)}m. Maks: ${maxDistance}m.\nLokasi Anda: ${location.latitude}, ${location.longitude}\nLokasi Cafe: ${cafeLocation.latitude}, ${cafeLocation.longitude}`;
-        throw error;
-      }
-    } else {
-      // MANDATORY: Reject if no location provided
-      const error = new Error('Izin lokasi diperlukan untuk absensi masuk. Aktifkan GPS dan izinkan akses lokasi.');
-      error.statusCode = 400;
-      error.code = 'LOCATION_REQUIRED';
-      error.isOperational = true;
-      throw error;
-    }
+    this.validateGeofence(location, config, 'masuk');
 
     const existingRecord = await attendanceRepository.findTodayByUserId(userId);
 
     if (existingRecord) {
       const error = ErrorCodes.ATTENDANCE_ERRORS.ALREADY_CLOCKED_IN;
-      error.message = `You have already clocked in today at ${existingRecord.clockIn.toTimeString().slice(0, 5)}`;
+      error.message = `You have already clocked in today at ${toWITA(existingRecord.clockIn).toISOString().slice(11, 16)} WITA`;
       throw error;
     }
 
@@ -298,17 +342,28 @@ class AttendanceService {
       : null;
     const finalNotes = [notes, shiftInfo, lateInfo].filter(Boolean).join(' ');
 
-    const record = await attendanceRepository.create({
-      userId,
-      date: todayMidnightWITA,
-      clockIn: clockInTime,
-      clockInLocation: formatLocation(location),
-      clockInPhoto: photo, // Store photo path
-      clockInIp: ipAddress, // Store IP
-      status,
-      lateMinutes,
-      notes: finalNotes,
-    });
+    let record;
+    try {
+      record = await attendanceRepository.create({
+        userId,
+        date: todayMidnightWITA,
+        clockIn: clockInTime,
+        clockInLocation: formatLocation(location),
+        clockInPhoto: photo, // Store photo path
+        clockInIp: ipAddress, // Store IP
+        status,
+        lateMinutes,
+        notes: finalNotes,
+      });
+    } catch (err) {
+      // Dua klik cepat / request ganda: unique (userId, date) mencegah record
+      // dobel. Hasil P2002 diterjemahkan jadi 409 supaya pegawai melihat pesan
+      // yang jelas, bukan error 500.
+      if (err && err.code === 'P2002') {
+        throw ErrorCodes.ATTENDANCE_ERRORS.ALREADY_CLOCKED_IN;
+      }
+      throw err;
+    }
 
     return record;
   }
@@ -326,35 +381,13 @@ class AttendanceService {
 
     if (existingRecord.clockOut) {
       const error = ErrorCodes.ATTENDANCE_ERRORS.ALREADY_CLOCKED_OUT;
-      error.message = `You have already clocked out today at ${existingRecord.clockOut.toTimeString().slice(0, 5)}`;
+      error.message = `You have already clocked out today at ${toWITA(existingRecord.clockOut).toISOString().slice(11, 16)} WITA`;
       throw error;
     }
 
-    // Validate Location (Geofencing) for clock-out
+    // Validate Location (Geofencing) — lokasi wajib + akurasi GPS diperiksa
     const config = await getAttendanceConfig(prisma);
-    const cafeLocation = {
-      latitude: config.cafeLatitude || -6.2088,
-      longitude: config.cafeLongitude || 106.8456,
-    };
-    const maxDistance = config.radiusMeters || 100;
-
-    if (location && location.latitude && location.longitude) {
-      const distance = calculateDistance(location, cafeLocation);
-      if (distance > maxDistance) {
-        const error = new Error(`Terlalu jauh untuk clock-out! Jarak: ${Math.round(distance)}m. Maks: ${maxDistance}m.`);
-        error.statusCode = 400;
-        error.code = 'INVALID_LOCATION';
-        error.isOperational = true;
-        throw error;
-      }
-    } else {
-      // MANDATORY: Reject if no location provided
-      const error = new Error('Izin lokasi diperlukan untuk absensi pulang. Aktifkan GPS dan izinkan akses lokasi.');
-      error.statusCode = 400;
-      error.code = 'LOCATION_REQUIRED';
-      error.isOperational = true;
-      throw error;
-    }
+    this.validateGeofence(location, config, 'pulang');
 
     // Update record with clock out time
     const clockOutTime = new Date();
@@ -728,9 +761,9 @@ class AttendanceService {
    *
    * Jam pulang = akhir shift efektif hari itu + 1 jam
    * (Shift 1 08:15-20:00 -> 21:00, Shift 2 11:00-22:30 -> 23:30).
-   * Setelah jam pulang terisi, durasi tetap dinilai dengan aturan setengah hari:
-   *   - masuk tepat waktu  -> hadir penuh, jatah libur aman
-   *   - masuk telat > toleransi -> HALF_DAY / ABSENT, potong jatah 1 hari
+   * Status clock-in TIDAK diubah dan jatah libur TIDAK dipotong — lupa clock-out
+   * bukan bukti pulang lebih awal. Admin masih bisa mengubah status manual bila
+   * pegawai memang pulang lebih awal (lewat edit absensi / pulang sakit).
    *
    * Selalu jalankan dengan dryRun: true dulu untuk melihat dampaknya.
    *
@@ -806,19 +839,17 @@ class AttendanceService {
       }
 
       const workedMinutes = Math.round((autoClockOut.getTime() - record.clockIn.getTime()) / 60000);
-      const classification = this.classifyByDuration(workedMinutes, shift);
       const autoTimeLabel = toWITA(autoClockOut).toISOString().slice(11, 16);
 
-      let note = `[Auto clock-out oleh admin: shift ${shift.startTime}-${shift.endTime}${source ? `, ${source}` : ''} berakhir + 1 jam (${autoTimeLabel})]`;
-      if (classification) {
-        const label = classification.status === 'ABSENT' ? 'Tidak Hadir' : 'Setengah Hari';
-        note += ` [${label}: ${classification.reason} | potong jatah libur 1 hari]`;
-      }
+      // Per des-2026: lupa clock-out TIDAK memotong jatah libur, walau durasi
+      // otomatis (shift + 1 jam) terlihat kurang dari shift penuh. Status clock-in
+      // dipertahankan; admin masih bisa mengubahnya manual bila pulang lebih awal.
+      const note = `[Jam pulang diisi admin (lupa clock-out): shift ${shift.startTime}-${shift.endTime}${source ? `, ${source}` : ''} berakhir + 1 jam (${autoTimeLabel}) — status tidak berubah, jatah libur aman]`;
 
       if (!dryRun) {
         await attendanceRepository.update(record.id, {
           clockOut: autoClockOut,
-          status: classification ? classification.status : record.status,
+          status: record.status,
           notes: appendNote(record.notes, note),
         });
         await auditService.logAutoClockout(record.id, record.userId, autoClockOut);
@@ -829,7 +860,7 @@ class AttendanceService {
         userId: record.userId,
         name: record.user?.fullName || null,
         date: dateStr,
-        action: classification ? 'POTONG JATAH 1 HARI' : 'HADIR PENUH',
+        action: 'JAM PULANG DIISI',
         clockIn: toWITA(record.clockIn).toISOString().slice(11, 16),
         clockOut: autoTimeLabel,
         shift: `${shift.startTime}-${shift.endTime}`,
@@ -837,13 +868,12 @@ class AttendanceService {
         workedMinutes,
         workedLabel: formatDurationMinutes(workedMinutes),
         previousStatus: record.status,
-        newStatus: classification ? classification.status : record.status,
-        reason: classification ? classification.reason : 'durasi memenuhi shift penuh',
+        newStatus: record.status,
+        reason: 'status tidak berubah — jatah libur aman',
       });
     }
 
     const applied = results.filter((r) => r.action !== 'SKIPPED');
-    const cut = applied.filter((r) => r.action === 'POTONG JATAH 1 HARI');
 
     return {
       dryRun,
@@ -851,13 +881,14 @@ class AttendanceService {
       to: toStr,
       found: dangling.length,
       updated: dryRun ? 0 : applied.length,
-      fullDay: applied.length - cut.length,
-      cutDays: cut.length,
+      filled: applied.length,
+      fullDay: applied.length,
+      cutDays: 0,
       skipped: results.length - applied.length,
       records: results,
       message: dryRun
-        ? `Pratinjau: ${dangling.length} record tanpa jam pulang, ${cut.length} akan potong jatah libur 1 hari.`
-        : `Selesai: ${applied.length} record diisi jam pulangnya, ${cut.length} potong jatah libur 1 hari.`,
+        ? `Pratinjau: ${dangling.length} record tanpa jam pulang, ${applied.length} akan diisi jam pulang tanpa memotong jatah libur.`
+        : `Selesai: ${applied.length} record diisi jam pulangnya, status tidak berubah (jatah libur aman).`,
     };
   }
 

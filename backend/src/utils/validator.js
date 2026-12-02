@@ -13,19 +13,20 @@ const refreshTokenSchema = Joi.object({
 });
 
 // Attendance Validators
+// `accuracy` = radius ketidakpastian GPS (meter) dari coords.accuracy browser.
+const locationSchema = Joi.object({
+  latitude: Joi.number().min(-90).max(90),
+  longitude: Joi.number().min(-180).max(180),
+  accuracy: Joi.number().min(0).optional(),
+});
+
 const clockInSchema = Joi.object({
-  location: Joi.object({
-    latitude: Joi.number().min(-90).max(90),
-    longitude: Joi.number().min(-180).max(180),
-  }).optional(),
+  location: locationSchema.optional(),
   notes: Joi.string().max(500).optional(),
 });
 
 const clockOutSchema = Joi.object({
-  location: Joi.object({
-    latitude: Joi.number().min(-90).max(90),
-    longitude: Joi.number().min(-180).max(180),
-  }).optional(),
+  location: locationSchema.optional(),
 });
 
 const attendanceHistorySchema = Joi.object({

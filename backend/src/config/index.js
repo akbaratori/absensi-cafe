@@ -62,6 +62,8 @@ const config = {
     cafeLatitude: parseFloat(process.env.CAFE_LATITUDE || '-6.2088'), // Default: Jakarta
     cafeLongitude: parseFloat(process.env.CAFE_LONGITUDE || '106.8456'), // Default: Jakarta
     radiusMeters: parseInt(process.env.CAFE_RADIUS || '100', 10),
+    // Batas akurasi GPS (meter). Kosong = ikut radiusMeters.
+    gpsMaxAccuracyMeters: parseInt(process.env.GPS_MAX_ACCURACY_METERS || '', 10) || null,
   },
 };
 

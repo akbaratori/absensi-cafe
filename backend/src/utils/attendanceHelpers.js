@@ -42,6 +42,8 @@ const getAttendanceConfig = async (prisma) => {
       cafeLatitude: parseFloat(configMap.cafeLatitude || config.attendance.cafeLatitude || -5.1687398658898145),
       cafeLongitude: parseFloat(configMap.cafeLongitude || config.attendance.cafeLongitude || 119.4584722877303),
       radiusMeters: parseInt(configMap.radiusMeters || config.attendance.radiusMeters || 200, 10),
+      // Batas akurasi GPS (meter). Kosong = ikut radiusMeters.
+      gpsMaxAccuracyMeters: parseInt(configMap.gpsMaxAccuracyMeters || config.attendance.gpsMaxAccuracyMeters, 10) || null,
     };
   } catch (error) {
     // Return defaults if config not accessible
