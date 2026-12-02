@@ -13,7 +13,7 @@ const Sidebar = ({ isOpen, onClose }) => {
       icon: Home,
     },
     {
-      name: 'Absensi Saya',
+      name: 'Riwayat Absensi',
       path: '/attendance',
       icon: Clock,
     },

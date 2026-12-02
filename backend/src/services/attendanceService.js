@@ -526,6 +526,13 @@ class AttendanceService {
         totalHours: record.clockOut
           ? calculateTotalHours(record.clockIn, record.clockOut)
           : null,
+        lateMinutes: record.lateMinutes || 0,
+        notes: record.notes || null,
+        // Dipakai AttendanceSourceBadge di halaman Riwayat Absensi. Rumusnya
+        // sama dengan `clockInByAdmin` di getToday supaya record lama
+        // (sebelum kolom `source` ada) tetap terdeteksi.
+        source: record.source,
+        recordedByAdmin: record.source === 'ADMIN' || record.createdByAdminId != null,
       };
     });
 
