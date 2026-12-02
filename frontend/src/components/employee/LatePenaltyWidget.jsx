@@ -21,6 +21,37 @@ const formatTime = (isoStr) => {
 const toMonthStr = (d) =>
     `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}`;
 
+// Tingkat denda "> 1 jam dari mulai shift" berlaku mulai Desember 2026.
+// Bulan sebelumnya tetap dua tingkat, jadi teksnya juga dua tingkat.
+const SEVERE_EFFECTIVE_MONTH = '2026-12';
+
+const penaltyRulesText = (data, month) => {
+    const base = `≤30 mnt: ${formatRp(data.penaltyLow)} · >30 mnt: ${formatRp(data.penaltyHigh)}`;
+    if (month < SEVERE_EFFECTIVE_MONTH || data.penaltySevere == null) return base;
+    return `${base} · >1 jam dari mulai shift: ${formatRp(data.penaltySevere)}`;
+};
+
+// Warna bulatan nomor dan badge menit per tingkat denda.
+const tierDotClass = (r) => {
+    if (r.withinTolerance) return 'bg-emerald-100 dark:bg-emerald-900/40 text-emerald-700 dark:text-emerald-300';
+    if (r.tier === 'severe') return 'bg-red-700 dark:bg-red-800 text-white';
+    if (r.tier === 'high') return 'bg-red-200 dark:bg-red-900/60 text-red-700 dark:text-red-300';
+    return 'bg-orange-100 dark:bg-orange-900/40 text-orange-600 dark:text-orange-400';
+};
+
+const tierBadgeClass = (r) => {
+    if (r.withinTolerance) return 'bg-emerald-100 text-emerald-600 dark:bg-emerald-900/40 dark:text-emerald-400';
+    if (r.tier === 'severe') return 'bg-red-700 text-white dark:bg-red-800';
+    if (r.tier === 'high') return 'bg-red-100 text-red-600 dark:bg-red-900/40 dark:text-red-400';
+    return 'bg-orange-100 text-orange-600 dark:bg-orange-900/40 dark:text-orange-400';
+};
+
+const tierBadgeText = (r) => {
+    if (r.withinTolerance) return 'dalam toleransi';
+    if (r.tier === 'severe') return `${r.minutesLate} mnt · > 1 jam`;
+    return `${r.minutesLate} mnt`;
+};
+
 /**
  * Widget denda keterlambatan bertingkat dengan navigasi bulan.
  * @param {boolean} compact - Tampilan singkat untuk dashboard
@@ -99,7 +130,7 @@ const LatePenaltyWidget = ({ compact = false }) => {
                         </p>
                         {!isGood && (
                             <p className="text-xs text-gray-400 mt-0.5">
-                                15–30 mnt: {formatRp(data.penaltyLow)} · &gt;30 mnt: {formatRp(data.penaltyHigh)}
+                                {penaltyRulesText(data, targetMonth)}
                             </p>
                         )}
                     </div>
@@ -143,7 +174,7 @@ const LatePenaltyWidget = ({ compact = false }) => {
                             </button>
                         </div>
                         <p className="text-xs text-gray-500 dark:text-gray-400">
-                            15–30 mnt: {formatRp(data.penaltyLow)}&nbsp;·&nbsp;&gt;30 mnt: {formatRp(data.penaltyHigh)}
+                            {penaltyRulesText(data, targetMonth)}
                         </p>
                     </div>
                 </div>
@@ -177,11 +208,7 @@ const LatePenaltyWidget = ({ compact = false }) => {
                             {data.records.map((r, i) => (
                                 <div key={r.id} className="px-5 py-3 flex items-center justify-between">
                                     <div className="flex items-center gap-3">
-                                        <span className={`w-6 h-6 rounded-full text-xs font-bold flex items-center justify-center flex-shrink-0 ${r.withinTolerance
-                                            ? 'bg-emerald-100 dark:bg-emerald-900/40 text-emerald-700 dark:text-emerald-300'
-                                            : r.tier === 'high'
-                                                ? 'bg-red-200 dark:bg-red-900/60 text-red-700 dark:text-red-300'
-                                                : 'bg-orange-100 dark:bg-orange-900/40 text-orange-600 dark:text-orange-400'}`}>
+                                        <span className={`w-6 h-6 rounded-full text-xs font-bold flex items-center justify-center flex-shrink-0 ${tierDotClass(r)}`}>
                                             {i + 1}
                                         </span>
                                         <div>
@@ -190,12 +217,8 @@ const LatePenaltyWidget = ({ compact = false }) => {
                                                 {/* Record yang jam masuknya masih di dalam toleransi ditulis apa
                                                     adanya ("dalam toleransi"), bukan "0 mnt", supaya karyawan
                                                     paham kenapa tidak ada denda. */}
-                                                <span className={`ml-2 text-xs px-1.5 py-0.5 rounded-full ${r.withinTolerance
-                                                    ? 'bg-emerald-100 text-emerald-600 dark:bg-emerald-900/40 dark:text-emerald-400'
-                                                    : r.tier === 'high'
-                                                        ? 'bg-red-100 text-red-600 dark:bg-red-900/40 dark:text-red-400'
-                                                        : 'bg-orange-100 text-orange-600 dark:bg-orange-900/40 dark:text-orange-400'}`}>
-                                                    {r.withinTolerance ? 'dalam toleransi' : `${r.minutesLate} mnt`}
+                                                <span className={`ml-2 text-xs px-1.5 py-0.5 rounded-full ${tierBadgeClass(r)}`}>
+                                                    {tierBadgeText(r)}
                                                 </span>
                                             </p>
                                             <p className="text-xs text-gray-500">

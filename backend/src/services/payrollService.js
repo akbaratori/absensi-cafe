@@ -2,7 +2,8 @@ const { ErrorCodes } = require('../utils/AppError');
 const attendanceRepository = require('../repositories/attendanceRepository'); // Reuse attendance repo
 const userRepository = require('../repositories/userRepository');
 const prisma = require('../utils/database');
-const { calculateTotalHours } = require('../utils/attendanceHelpers');
+const { calculateTotalHours, witaStartOf, witaEndOf } = require('../utils/attendanceHelpers');
+const latePenaltyService = require('./latePenaltyService');
 
 class PayrollService {
     /**
@@ -10,7 +11,7 @@ class PayrollService {
      * Includes: late deductions, handling missing clock-out (uses shift end time),
      * and absent tracking.
      */
-    async calculatePayroll(userId, startDate, endDate) {
+    async calculatePayroll(userId, startDate, endDate, penaltyConfig = null) {
         const user = await userRepository.findById(userId);
         if (!user) {
             throw ErrorCodes.USER_ERRORS.USER_NOT_FOUND;
@@ -24,7 +25,6 @@ class PayrollService {
 
         let totalHours = 0;
         let totalDays = 0;
-        let lateCount = 0;
         let totalLateMinutes = 0;
         let absentCount = 0;
         let missingClockOutDays = 0;
@@ -59,7 +59,6 @@ class PayrollService {
             }
 
             if (record.status === 'LATE') {
-                lateCount++;
                 totalLateMinutes += record.lateMinutes || 0;
             }
         });
@@ -68,8 +67,20 @@ class PayrollService {
         const hourlyRate = user.hourlyRate || 0;
         const baseSalary = totalHours * hourlyRate;
 
-        // Late deduction: deduct lateMinutes converted to hours × hourlyRate
-        const lateDeduction = Math.round((totalLateMinutes / 60) * hourlyRate);
+        // Potongan telat = denda bertingkat per kejadian (Rp 7.500 / Rp 15.000 /
+        // Rp 25.000 mulai Des 2026), BUKAN lagi menit telat × tarif per jam.
+        // Hitungannya sama persis dengan widget pegawai (GET /attendance/my-penalty)
+        // karena memakai latePenaltyService yang sama. `lateCount` juga diambil
+        // dari sana: record LATE yang jam masuknya masih dalam toleransi tidak
+        // dihitung telat dan tidak didenda.
+        const penalties = await latePenaltyService.computeUserLatePenalties({
+            userId: user.id,
+            startDate: witaStartOf(String(startDate).slice(0, 10)),
+            endDate: witaEndOf(String(endDate).slice(0, 10)),
+            config: penaltyConfig,
+        });
+        const lateCount = penalties.lateCount;
+        const lateDeduction = penalties.totalDeduction;
 
         // Absent deduction: deduct 1 full shift equivalent per absent day
         const [shiftStartH, shiftStartM] = (userShift?.startTime || '08:00').split(':').map(Number);
@@ -93,6 +104,7 @@ class PayrollService {
             lateCount,
             totalLateMinutes,
             lateDeduction,
+            lateTierCounts: penalties.tierCounts,
             absentCount,
             absentDeduction,
             totalDeductions,
@@ -109,12 +121,14 @@ class PayrollService {
      */
     async calculateAllPayroll(startDate, endDate) {
         const users = await userRepository.list({ limit: 1000, isActive: 'true' }); // Only active users
+        // Config denda dibaca sekali untuk semua pegawai.
+        const penaltyConfig = await latePenaltyService.getPenaltyConfig();
 
         // Process in parallel
         const payrolls = await Promise.all(
             users.users.map(async (user) => {
                 try {
-                    return await this.calculatePayroll(user.id, startDate, endDate);
+                    return await this.calculatePayroll(user.id, startDate, endDate, penaltyConfig);
                 } catch (error) {
                     console.error(`Error calculating payroll for user ${user.id}:`, error);
                     return null;

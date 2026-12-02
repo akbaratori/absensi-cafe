@@ -97,6 +97,77 @@ const calculateAttendanceStatus = (clockIn, attendanceConfig) => {
 };
 
 /**
+ * Tanggal mulai berlaku tingkat denda "severe" (masuk lewat jam mulai shift + 60
+ * menit -> Rp 25.000). Sebelum tanggal ini hanya ada dua tingkat (Rp 7.500 /
+ * Rp 15.000) supaya bulan-bulan lalu (November dst.) tidak berubah angka.
+ */
+const SEVERE_LATE_EFFECTIVE_DATE = '2026-12-01';
+
+/**
+ * Hitung denda keterlambatan bertingkat dari jam masuk, jam mulai shift, dan
+ * toleransi. Ini sumber kebenaran TUNGGAL untuk denda telat — dipakai oleh
+ * GET /attendance/my-penalty dan estimasi payroll supaya angka widget pegawai
+ * sama persis dengan angka yang dipotong admin.
+ *
+ * Tingkat (menit dihitung dari AKHIR toleransi):
+ *   - <= 0 mnt               -> none  , Rp 0
+ *   - 1–30 mnt               -> low   , penaltyLow
+ *   - > 30 mnt (<= 60 dr jam mulai shift) -> high , penaltyHigh
+ *   - > 60 mnt dari jam mulai shift + tanggal >= 2026-12-01 -> severe
+ *      (default Rp 25.000). Sebelum tanggal itu tetap jatuh ke high.
+ *
+ * @param {Object} params
+ * @param {Date}   params.clockIn       - timestamp clock-in (UTC)
+ * @param {String} params.shiftStart    - "HH:mm" jam mulai shift (WITA)
+ * @param {Number} params.graceMinutes  - toleransi menit
+ * @param {String} params.dateStr       - "YYYY-MM-DD" tanggal absen (WITA)
+ * @param {Number} params.penaltyLow
+ * @param {Number} params.penaltyHigh
+ * @param {Number} params.penaltySevere
+ * @returns {{tier:'none'|'low'|'high'|'severe', penalty:Number, minutesLate:Number, withinTolerance:boolean}}
+ */
+const computeLatePenalty = ({
+  clockIn,
+  shiftStart,
+  graceMinutes,
+  dateStr,
+  penaltyLow,
+  penaltyHigh,
+  penaltySevere,
+}) => {
+  const parseMins = (t) => { const [h, m] = (t || '08:00').split(':').map(Number); return h * 60 + m; };
+  const toMins = (d) => d.getUTCHours() * 60 + d.getUTCMinutes();
+
+  const grace = Number.isFinite(Number(graceMinutes)) ? Number(graceMinutes) : 15;
+
+  // Jam masuk dibaca dalam WITA supaya konsisten dengan jam shift (juga WITA).
+  const ciWITA = toWITA(clockIn);
+  const minutesFromShiftStart = toMins(ciWITA) - parseMins(shiftStart);
+  // Menit telat dihitung dari AKHIR toleransi, bukan dari jam mulai shift.
+  const rawLate = minutesFromShiftStart - grace;
+  const withinTolerance = rawLate <= 0;
+  const minutesLate = withinTolerance ? 0 : rawLate;
+
+  const severeActive = String(dateStr || '').slice(0, 10) >= SEVERE_LATE_EFFECTIVE_DATE;
+  let tier = 'none';
+  let penalty = 0;
+  if (!withinTolerance) {
+    if (severeActive && minutesFromShiftStart > 60) {
+      tier = 'severe';
+      penalty = Number.isFinite(Number(penaltySevere)) ? Number(penaltySevere) : 25000;
+    } else if (minutesLate > 30) {
+      tier = 'high';
+      penalty = Number.isFinite(Number(penaltyHigh)) ? Number(penaltyHigh) : 15000;
+    } else {
+      tier = 'low';
+      penalty = Number.isFinite(Number(penaltyLow)) ? Number(penaltyLow) : 7500;
+    }
+  }
+
+  return { tier, penalty, minutesLate, withinTolerance };
+};
+
+/**
  * Calculate total hours worked
  * @param {Date} clockIn - Clock-in timestamp
  * @param {Date} clockOut - Clock-out timestamp
@@ -364,6 +435,8 @@ module.exports = {
   toWITA,
   getAttendanceConfig,
   calculateAttendanceStatus,
+  computeLatePenalty,
+  SEVERE_LATE_EFFECTIVE_DATE,
   calculateTotalHours,
   formatLocation,
   getMonthDateRange,
