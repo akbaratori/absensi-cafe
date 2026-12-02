@@ -69,23 +69,23 @@ class LeaveService {
         // First day of current month in WITA
         const [year, month] = todayStr.split('-').map(Number);
         const monthStartWITA = new Date(`${year}-${String(month).padStart(2, '0')}-01T00:00:00+08:00`);
-        // Last moment of yesterday in WITA — we don't penalise today yet (shift may still be ongoing)
+        // Libur & cuti sudah pasti, jadi dihitung sampai akhir HARI INI (WITA):
+        // pegawai yang libur hari ini langsung melihat jatahnya berkurang.
+        const todayEndUTC = new Date(`${todayStr}T23:59:59.999+08:00`);
+        // Tidak masuk / ABSENT / HALF_DAY baru dihitung sampai akhir KEMARIN (WITA),
+        // karena shift hari ini mungkin masih berjalan. Pada tanggal 1 batas ini
+        // jatuh sebelum monthStartWITA sehingga query kehadiran otomatis kosong.
         const yesterdayWITA = new Date(nowWITA);
         yesterdayWITA.setUTCDate(yesterdayWITA.getUTCDate() - 1);
         const yesterdayStr = yesterdayWITA.toISOString().slice(0, 10);
         const monthEndUTC = new Date(`${yesterdayStr}T23:59:59+08:00`);
 
-        // If we're on the first day of the month there are no past days yet
-        if (monthEndUTC < monthStartWITA) {
-            return { used: 0, quota: 4, remaining: 4, breakdown: { leaveDays: 0, offDays: 0, absentDays: 0, noShowDays: 0, halfDays: 0 } };
-        }
-
-        // --- 1. Collect formal Leave days this month (not REJECTED) ---
+        // --- 1. Collect formal Leave days this month (not REJECTED), up to today ---
         const leaves = await prisma.leave.findMany({
             where: {
                 userId,
                 status: { not: 'REJECTED' },
-                startDate: { lte: monthEndUTC },
+                startDate: { lte: todayEndUTC },
                 endDate:   { gte: monthStartWITA },
             },
         });
@@ -94,7 +94,7 @@ class LeaveService {
         const leaveDateSet = new Set();
         for (const leave of leaves) {
             const start = leave.startDate < monthStartWITA ? monthStartWITA : leave.startDate;
-            const end   = leave.endDate   > monthEndUTC   ? monthEndUTC   : leave.endDate;
+            const end   = leave.endDate   > todayEndUTC   ? todayEndUTC   : leave.endDate;
             const cur = new Date(start);
             while (cur <= end) {
                 const witaStr = new Date(cur.getTime() + WITA_OFFSET_MS).toISOString().slice(0, 10);
@@ -104,8 +104,8 @@ class LeaveService {
         }
 
         // --- 2. Collect scheduled off-days this month (union of ALL sources) ---
-        // Hanya hitung hari libur yang tanggalnya sudah lewat (≤ kemarin WITA),
-        // supaya tidak menghitung libur masa depan yang belum terjadi.
+        // Hitung hari libur sampai HARI INI (≤ hari ini WITA). Libur masa depan
+        // yang belum terjadi tidak dihitung.
         //
         // Sebelumnya `offDays` hanya membaca ManualOffDay, sehingga angka "Sisa Jatah
         // Libur" di dashboard tidak konsisten dengan Jadwal (yang memakai union
@@ -124,7 +124,7 @@ class LeaveService {
 
         // 2a. ManualOffDay (libur jatah yang diatur admin)
         const manualOffDays = await prisma.manualOffDay.findMany({
-            where: { userId, date: { gte: monthStartWITA, lte: monthEndUTC } },
+            where: { userId, date: { gte: monthStartWITA, lte: todayEndUTC } },
             select: { date: true },
         });
         for (const off of manualOffDays) {
@@ -134,7 +134,7 @@ class LeaveService {
 
         // 2b. UserSchedule berstatus libur (ditulis generateWeek saat rotasi)
         const offSchedules = await prisma.userSchedule.findMany({
-            where: { userId, isOffDay: true, date: { gte: monthStartWITA, lte: monthEndUTC } },
+            where: { userId, isOffDay: true, date: { gte: monthStartWITA, lte: todayEndUTC } },
             select: { date: true },
         });
         for (const s of offSchedules) {
@@ -144,7 +144,7 @@ class LeaveService {
 
         // 2c. OffDayRequest APPROVED — libur tukar/mandiri yang sudah disetujui
         const offRequests = await prisma.offDayRequest.findMany({
-            where: { userId, status: 'APPROVED', offDate: { gte: monthStartWITA, lte: monthEndUTC } },
+            where: { userId, status: 'APPROVED', offDate: { gte: monthStartWITA, lte: todayEndUTC } },
             select: { offDate: true },
         });
         for (const r of offRequests) {
@@ -154,7 +154,7 @@ class LeaveService {
 
         // 2d. PublicHoliday — semua orang libur
         const holidays = await prisma.publicHoliday.findMany({
-            where: { date: { gte: monthStartWITA, lte: monthEndUTC } },
+            where: { date: { gte: monthStartWITA, lte: todayEndUTC } },
             select: { date: true },
         });
         for (const h of holidays) {
@@ -162,13 +162,13 @@ class LeaveService {
             if (witaStr) offDateSet.add(witaStr);
         }
 
-        // 2e. User.offDay mingguan (hari libur tetap tiap minggu), hanya hari lewat
+        // 2e. User.offDay mingguan (hari libur tetap tiap minggu), sampai hari ini
         const userOffDay = await prisma.user.findUnique({
             where: { id: userId },
             select: { offDay: true },
         });
         if (userOffDay?.offDay != null) {
-            const daysPast = parseInt(yesterdayStr.slice(8, 10), 10) || 0;
+            const daysPast = parseInt(todayStr.slice(8, 10), 10) || 0;
             const mm = String(month).padStart(2, '0');
             for (let d = 1; d <= daysPast; d++) {
                 const dow = new Date(Date.UTC(year, month - 1, d)).getUTCDay();
@@ -181,7 +181,7 @@ class LeaveService {
         // 2f. Override admin "masuk kerja" (isOffDay=false + isManualOverride)
         //     membatalkan status libur pada tanggal itu (prioritas tertinggi).
         const workOverrides = await prisma.userSchedule.findMany({
-            where: { userId, isOffDay: false, isManualOverride: true, date: { gte: monthStartWITA, lte: monthEndUTC } },
+            where: { userId, isOffDay: false, isManualOverride: true, date: { gte: monthStartWITA, lte: todayEndUTC } },
             select: { date: true },
         });
         for (const s of workOverrides) {
