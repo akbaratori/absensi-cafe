@@ -48,6 +48,7 @@ class ErrorCodes {
     get NO_USERS_SELECTED() { return new AppError('Pilih minimal satu pengguna untuk dihapus', 400, 'NO_USERS_SELECTED'); },
     get CANNOT_DELETE_SELF() { return new AppError('Anda tidak dapat menghapus akun Anda sendiri', 400, 'CANNOT_DELETE_SELF'); },
     get CANNOT_DELETE_LAST_ADMIN() { return new AppError('Minimal harus ada satu akun ADMIN yang tersisa', 400, 'CANNOT_DELETE_LAST_ADMIN'); },
+    get USER_IN_USE() { return new AppError('Pengguna masih dipakai data lain sehingga tidak dapat dihapus. Nonaktifkan akunnya sebagai gantinya.', 409, 'USER_IN_USE'); },
   };
 
   static SHIFT_ERRORS = {

@@ -1,5 +1,6 @@
 // Repository & audit di-mock: test fokus ke alur keputusan service, bukan ke DB.
 jest.mock('../src/repositories/userRepository', () => ({
+  findById: jest.fn(),
   findManyByIds: jest.fn(),
   deleteManyByIds: jest.fn(),
   delete: jest.fn(),
@@ -121,15 +122,45 @@ describe('bulkDeleteUsers — alur hapus (repository di-mock)', () => {
     ]);
   });
 
-  it('kalau SEMUA user ditahan FK, error diteruskan (bukan sukses 0)', async () => {
+  it('kalau SEMUA user ditahan FK, error diteruskan sebagai USER_IN_USE (bukan sukses 0)', async () => {
     userRepository.findManyByIds.mockResolvedValue(EMPLOYEES);
     userRepository.deleteManyByIds.mockRejectedValue(
       Object.assign(new Error('FK constraint'), { code: 'P2003' })
     );
     userRepository.delete.mockRejectedValue(Object.assign(new Error('FK constraint'), { code: 'P2003' }));
 
-    await expect(adminService.bulkDeleteUsers([11, 12], 1)).rejects.toThrow('FK constraint');
+    await expect(adminService.bulkDeleteUsers([11, 12], 1))
+      .rejects.toMatchObject({ code: 'USER_IN_USE', statusCode: 409 });
     expect(auditService.logUserChange).not.toHaveBeenCalled();
+  });
+
+  it('error relasi wajib Prisma (P2014) dilaporkan dengan pesan yang bisa dibaca', async () => {
+    userRepository.findManyByIds.mockResolvedValue(EMPLOYEES);
+    const p2014 = Object.assign(
+      new Error("The change you are trying to make would violate the required relation 'Requester'"),
+      { code: 'P2014' }
+    );
+    userRepository.deleteManyByIds.mockRejectedValue(p2014);
+    userRepository.delete
+      .mockRejectedValueOnce(p2014)
+      .mockResolvedValueOnce({ user: EMPLOYEES[1], related: { shiftSwaps: 2 } });
+
+    const result = await adminService.bulkDeleteUsers([11, 12], 1);
+
+    expect(result.deletedCount).toBe(1);
+    expect(result.failed[0].reason).toMatch(/tidak dapat dihapus/i);
+    expect(result.failed[0].reason).not.toMatch(/Requester/);
+    expect(auditService.logUserChange.mock.calls[0][3].relatedDeleted).toEqual({ shiftSwaps: 2 });
+  });
+
+  it('jumlah data terkait yang ikut terhapus dicatat di audit log', async () => {
+    userRepository.findManyByIds.mockResolvedValue(EMPLOYEES);
+    const related = { shiftSwaps: 3, offDayRequests: 1, backupAssignments: 0, manualOffDays: 0, weeklySchedules: 4 };
+    userRepository.deleteManyByIds.mockResolvedValue({ count: 2, related });
+
+    await adminService.bulkDeleteUsers([11, 12], 1);
+
+    expect(auditService.logUserChange.mock.calls[0][3].relatedDeleted).toEqual(related);
   });
 
   it('menolak menghapus admin terakhir', async () => {

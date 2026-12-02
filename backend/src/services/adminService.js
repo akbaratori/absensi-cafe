@@ -162,11 +162,20 @@ class AdminService {
 
     // Prevent deleting the main admin/yourself if needed?
     // For now, let's implement hard delete
-    await userRepository.delete(id);
+    let result;
+    try {
+      result = await userRepository.delete(id);
+    } catch (err) {
+      if (err.code === 'P2003' || err.code === 'P2014') {
+        throw ErrorCodes.USER_ERRORS.USER_IN_USE;
+      }
+      throw err;
+    }
 
     // Audit trail
     await auditService.logUserChange(adminId, 'DELETE', id, {
       deletedUser: { username: user.username, fullName: user.fullName, role: user.role },
+      relatedDeleted: result?.related,
     });
 
     return true;
@@ -182,11 +191,11 @@ class AdminService {
    *    daftar yang akan dihapus (bukan sekadar "ada admin lain di daftar");
    *  - id yang sudah tidak ada di DB dilewati tanpa error (bukan kegagalan).
    *
-   * Eksekusinya dua tahap: coba SATU perintah `deleteMany` dulu. Kalau ada satu
-   * saja user yang masih ditahan foreign key (mis. `backup_assignments`, yang
-   * tidak punya onDelete Cascade), seluruh perintah gagal; pada percobaan kedua
-   * tiap user dihapus sendiri-sendiri supaya sisanya tetap terhapus dan yang
-   * gagal dilaporkan per user ke UI.
+   * Eksekusinya dua tahap: coba SATU transaksi dulu (repository membersihkan
+   * tukar shift/libur, backup, libur manual, jadwal mingguan milik user, lalu
+   * menghapus user). Kalau masih ada yang gagal, seluruh transaksi di-rollback;
+   * pada percobaan kedua tiap user dihapus sendiri-sendiri supaya sisanya tetap
+   * terhapus dan yang gagal dilaporkan per user ke UI.
    */
   async bulkDeleteUsers(ids = [], adminId = null) {
     const uniqueIds = [...new Set(ids.map((id) => parseInt(id, 10)).filter(Number.isInteger))];
@@ -220,29 +229,40 @@ class AdminService {
     const deleted = [];
     const failed = [];
 
-    // Tahap 1: satu perintah untuk semua. Dilewati kalau tidak ada target nyata
-    // (semua id sudah hilang) supaya tidak mengirim DELETE kosong ke DB.
+    // Jumlah baris terkait (tukar shift/libur, backup, dst.) yang ikut terhapus.
+    let relatedDeleted = {};
+
+    // Tahap 1: satu transaksi untuk semua (pembersih data terkait + hapus user).
+    // Dilewati kalau tidak ada target nyata (semua id sudah hilang) supaya tidak
+    // mengirim DELETE kosong ke DB.
     if (targets.length > 0) {
       try {
-        await userRepository.deleteManyByIds(targets);
+        const result = await userRepository.deleteManyByIds(targets);
+        relatedDeleted = result?.related || {};
         targets.forEach((id) => {
           const user = users.find((u) => u.id === id);
           deleted.push({ id, username: user?.username, fullName: user?.fullName });
         });
       } catch (bulkError) {
-        // Tahap 2: ada yang ditahan FK — hapus satu per satu supaya sisanya jalan.
+        // Tahap 2: ada yang masih ditahan — hapus satu per satu supaya sisanya jalan.
+        relatedDeleted = {};
         for (const id of targets) {
           const user = users.find((u) => u.id === id);
           try {
-            await userRepository.delete(id);
+            const result = await userRepository.delete(id);
             deleted.push({ id, username: user?.username, fullName: user?.fullName });
+            if (result?.related) {
+              for (const [k, v] of Object.entries(result.related)) {
+                relatedDeleted[k] = (relatedDeleted[k] || 0) + v;
+              }
+            }
           } catch (err) {
             failed.push({
               id,
               username: user?.username,
               fullName: user?.fullName,
-              reason: err.code === 'P2003'
-                ? 'Masih dipakai data lain (mis. riwayat backup) sehingga tidak dapat dihapus'
+              reason: err.code === 'P2003' || err.code === 'P2014'
+                ? ErrorCodes.USER_ERRORS.USER_IN_USE.message
                 : err.message,
             });
           }
@@ -250,6 +270,9 @@ class AdminService {
 
         if (deleted.length === 0) {
           // Semua gagal: jangan menelan errornya, admin harus tahu penyebabnya.
+          if (bulkError.code === 'P2003' || bulkError.code === 'P2014') {
+            throw ErrorCodes.USER_ERRORS.USER_IN_USE;
+          }
           throw bulkError;
         }
       }
@@ -260,6 +283,7 @@ class AdminService {
         deletedCount: deleted.length,
         deletedUsers: deleted,
         requestedCount: uniqueIds.length,
+        relatedDeleted,
       });
     }
 

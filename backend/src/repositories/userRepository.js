@@ -148,12 +148,53 @@ class UserRepository {
   }
 
   /**
-   * Delete user (HARD DELETE)
+   * Query pembersih data milik user yang MENAHAN penghapusan user.
+   *
+   * - `ShiftSwap.requester/target` dan `OffDayRequest.user` adalah relasi wajib
+   *   tanpa `onDelete`, jadi default-nya Restrict: Prisma (relationMode
+   *   "prisma") menolak `user.delete()` dengan P2014 dan FK DB-nya juga
+   *   `ON DELETE RESTRICT`. Barisnya harus dihapus lebih dulu.
+   * - `BackupAssignment`, `ManualOffDay`, `WeeklySchedule` menyimpan userId
+   *   tanpa relasi Prisma, jadi tidak ikut terhapus; tanpa dibersihkan barisnya
+   *   tertinggal tanpa pemilik dan tetap terbaca di jadwal/rotasi.
+   *
+   * Relasi opsional (approver, target tukar libur, approver lembur) tidak perlu
+   * disentuh: default-nya SetNull. Relasi `onDelete: Cascade` (absensi, cuti,
+   * lembur, jadwal harian, notifikasi, roster) dibersihkan oleh Prisma.
+   */
+  _relatedCleanupOps(ids) {
+    return [
+      prisma.shiftSwap.deleteMany({
+        where: { OR: [{ requesterId: { in: ids } }, { targetUserId: { in: ids } }] },
+      }),
+      prisma.offDayRequest.deleteMany({ where: { userId: { in: ids } } }),
+      prisma.backupAssignment.deleteMany({
+        where: { OR: [{ absentUserId: { in: ids } }, { backupUserId: { in: ids } }] },
+      }),
+      prisma.manualOffDay.deleteMany({ where: { userId: { in: ids } } }),
+      prisma.weeklySchedule.deleteMany({ where: { userId: { in: ids } } }),
+    ];
+  }
+
+  _relatedCounts(results) {
+    const [shiftSwaps, offDayRequests, backupAssignments, manualOffDays, weeklySchedules] =
+      results.map((r) => r?.count ?? 0);
+    return { shiftSwaps, offDayRequests, backupAssignments, manualOffDays, weeklySchedules };
+  }
+
+  /**
+   * Delete user (HARD DELETE) beserta data yang menahannya, dalam SATU transaksi:
+   * kalau penghapusan user gagal, data terkait tidak ikut hilang.
+   *
+   * @returns {{ user: object, related: object }} user terhapus + jumlah baris terkait
    */
   async delete(id) {
-    return await prisma.user.delete({
-      where: { id },
-    });
+    const results = await prisma.$transaction([
+      ...this._relatedCleanupOps([id]),
+      prisma.user.delete({ where: { id } }),
+    ]);
+    const user = results[results.length - 1];
+    return { user, related: this._relatedCounts(results.slice(0, -1)) };
   }
 
   /**
@@ -195,18 +236,25 @@ class UserRepository {
   }
 
   /**
-   * Hapus banyak user sekaligus dengan SATU perintah (fast path).
+   * Hapus banyak user sekaligus dalam SATU transaksi (fast path).
    *
-   * Hanya boleh dipakai kalau tidak ada satu pun user di daftar yang ditahan FK
-   * — satu saja yang ditahan membuat seluruh perintah gagal (MySQL mem-rollback
-   * satu statement DELETE secara utuh). Cascade untuk attendance/leave/schedule/
-   * notifikasi/subscription/roster sudah `onDelete: Cascade` di schema, jadi DB
-   * yang membersihkannya.
+   * Data penahan (tukar shift/libur, backup, libur manual, jadwal mingguan)
+   * dibersihkan dulu lewat `_relatedCleanupOps`. Kalau tetap ada yang gagal,
+   * seluruh transaksi di-rollback dan service mencoba per user.
+   *
+   * @returns {{ count: number, related: object }}
    */
   async deleteManyByIds(ids) {
-    if (!ids || ids.length === 0) return { count: 0 };
+    if (!ids || ids.length === 0) return { count: 0, related: this._relatedCounts([]) };
 
-    return await prisma.user.deleteMany({ where: { id: { in: ids } } });
+    const results = await prisma.$transaction([
+      ...this._relatedCleanupOps(ids),
+      prisma.user.deleteMany({ where: { id: { in: ids } } }),
+    ]);
+    return {
+      count: results[results.length - 1].count,
+      related: this._relatedCounts(results.slice(0, -1)),
+    };
   }
 
   /**
