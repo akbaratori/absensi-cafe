@@ -6,6 +6,7 @@ import { useAuth } from "../../contexts/AuthContext";
 import { createOffDayRequest } from "../../services/offDayService";
 import { getAllSchedules, getUserSchedule } from "../../services/scheduleService";
 import { showSuccess, showError } from "../../hooks/useToast";
+import { toWitaDateKey, witaMonthRangeOf } from "../../utils/dateKey";
 
 const OffDayRequestModal = ({ onClose, onSuccess }) => {
   const { user } = useAuth();
@@ -64,7 +65,7 @@ const OffDayRequestModal = ({ onClose, onSuccess }) => {
   const toDateStr = (val) => {
     if (!val) return "";
     if (typeof val === "string") return val.slice(0, 10);
-    return new Date(val).toISOString().slice(0, 10);
+    return toWitaDateKey(val);
   };
 
   // Backend membalas { success:false, error:{ code, message } } — pesan penolakan
@@ -87,9 +88,7 @@ const OffDayRequestModal = ({ onClose, onSuccess }) => {
       if (!user) return;
       setLoadingSchedule(true);
       try {
-        const now = new Date();
-        const startDate = new Date(now.getFullYear(), now.getMonth(), 1).toISOString().slice(0, 10);
-        const endDate = new Date(now.getFullYear(), now.getMonth() + 1, 0).toISOString().slice(0, 10);
+        const { start: startDate, end: endDate } = witaMonthRangeOf();
         const res = await getUserSchedule(user.id, startDate, endDate);
         const raw = res.data?.data || res.data || [];
         setMyMonthSchedule(Array.isArray(raw) ? raw : []);
@@ -150,9 +149,7 @@ const OffDayRequestModal = ({ onClose, onSuccess }) => {
       }
       setLoadingTargetSchedule(true);
       try {
-        const now = new Date();
-        const startDate = new Date(now.getFullYear(), now.getMonth(), 1).toISOString().slice(0, 10);
-        const endDate = new Date(now.getFullYear(), now.getMonth() + 1, 0).toISOString().slice(0, 10);
+        const { start: startDate, end: endDate } = witaMonthRangeOf();
         const res = await getUserSchedule(formData.targetUserId, startDate, endDate);
         const raw = res.data?.data || res.data || [];
         setTargetMonthSchedule(Array.isArray(raw) ? raw : []);

@@ -116,8 +116,8 @@ router.get('/monthly-summary', authenticate, authorize('EMPLOYEE', 'ADMIN'), att
  */
 router.get('/my-penalty', authenticate, authorize('EMPLOYEE', 'ADMIN'), asyncHandler(async (req, res) => {
   const userId = req.user.id;
-  const now = new Date();
-  const monthStr = req.query.month || `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}`;
+  // Default bulan berjalan WITA, bukan zona waktu server.
+  const monthStr = req.query.month || toWITA(new Date()).toISOString().slice(0, 7);
 
   const [year, month] = monthStr.split('-').map(Number);
   // Gunakan WITA (UTC+8) agar range bulan konsisten dengan data yang disimpan

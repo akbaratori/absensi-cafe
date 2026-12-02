@@ -466,7 +466,7 @@ const DashboardPage = () => {
               {/* Absen masuk dicatat admin: tampilkan info, tidak minta absen masuk lagi */}
               {todayData?.clockInByAdmin && (
                 <div className="mb-4 rounded-xl border border-green-200 bg-green-50 p-4 text-center dark:border-green-800 dark:bg-green-900/20">
-                  <p className="font-semibold text-green-800 dark:text-green-200">Absen masuk dicatat oleh admin</p>
+                  <p className="font-semibold text-green-800 dark:text-green-200">Sudah diabsenkan oleh admin</p>
                   <p className="mt-1 text-sm text-green-700 dark:text-green-300">
                     Jam masuk: {formatTime(todayData.clockIn)}
                   </p>

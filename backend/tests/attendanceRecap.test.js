@@ -30,7 +30,8 @@ let adminUser;
 let employeeUser;
 const createdUserIds = [];
 
-const dayDate = (offset) => new Date(new Date(`${START}T00:00:00.000Z`).getTime() + offset * DAY_MS);
+// Tanggal absensi = tengah malam WITA, sama seperti konvensi produksi.
+const dayDate = (offset) => new Date(new Date(`${START}T00:00:00+08:00`).getTime() + offset * DAY_MS);
 
 const createUser = async (fullName, department) => {
     const user = await prisma.user.create({

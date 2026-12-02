@@ -1,4 +1,8 @@
 const prisma = require('../utils/database');
+const { witaStartOf, witaEndOf, witaDayBounds } = require('../utils/attendanceHelpers');
+
+// Joi.date().iso() mengubah "YYYY-MM-DD" jadi UTC midnight; slice(0,10) = tanggal kalender.
+const dayKey = (v) => new Date(v).toISOString().slice(0, 10);
 
 class AttendanceRepository {
   /**
@@ -18,6 +22,10 @@ class AttendanceRepository {
         status: data.status,
         lateMinutes: data.lateMinutes || 0,
         notes: data.notes || null,
+        // Sumber record ditulis eksplisit supaya record buatan admin
+        // (`createManual`) tidak pernah tercatat sebagai absen mandiri.
+        source: data.source || 'SELF',
+        createdByAdminId: data.createdByAdminId ?? null,
       },
     });
   }
@@ -83,20 +91,11 @@ class AttendanceRepository {
    * Find attendance by user and date
    */
   async findByUserIdAndDate(userId, date) {
-    const startOfDay = new Date(date);
-    startOfDay.setHours(0, 0, 0, 0);
-
-    const endOfDay = new Date(startOfDay);
-    endOfDay.setDate(endOfDay.getDate() + 1);
+    // Tanggal kalender WITA; jangan pakai setHours karena bergantung TZ server.
+    const day = dayKey(date);
 
     return await prisma.attendance.findFirst({
-      where: {
-        userId,
-        date: {
-          gte: startOfDay,
-          lt: endOfDay,
-        },
-      },
+      where: { userId, date: witaDayBounds(day) },
     });
   }
 
@@ -121,6 +120,11 @@ class AttendanceRepository {
         // terus terhitung di rekap walau statusnya sudah PRESENT.
         ...(data.lateMinutes !== undefined && { lateMinutes: data.lateMinutes }),
         ...(data.notes !== undefined && { notes: data.notes }),
+        // `source` hanya ditulis bila pemanggil mengirimnya. `updateAdmin`
+        // TIDAK boleh mengubah record SELF menjadi ADMIN hanya karena diedit
+        // admin — penanda ini menjawab "siapa yang mengabsenkan".
+        ...(data.source !== undefined && { source: data.source }),
+        ...(data.createdByAdminId !== undefined && { createdByAdminId: data.createdByAdminId }),
       },
       include: {
         user: {
@@ -159,10 +163,18 @@ class AttendanceRepository {
 
     const skip = (page - 1) * limit;
 
+    // Satu objek `date` berbatas WITA. Dua spread `date` terpisah saling
+    // menimpa, sehingga startDate hilang begitu endDate ikut dikirim.
+    const dateRange = (startDate || endDate) ? {
+      date: {
+        ...(startDate && { gte: witaStartOf(dayKey(startDate)) }),
+        ...(endDate && { lte: witaEndOf(dayKey(endDate)) }),
+      },
+    } : {};
+
     const where = {
       userId,
-      ...(startDate && { date: { gte: new Date(startDate) } }),
-      ...(endDate && { date: { lte: new Date(endDate) } }),
+      ...dateRange,
       ...(status && { status }),
     };
 
@@ -180,6 +192,9 @@ class AttendanceRepository {
           status: true,
           lateMinutes: true,
           notes: true,
+          // Dibutuhkan halaman Riwayat Absensi untuk badge "dicatat admin".
+          source: true,
+          createdByAdminId: true,
         },
       }),
       prisma.attendance.count({ where }),
@@ -190,8 +205,7 @@ class AttendanceRepository {
       by: ['status'],
       where: {
         userId,
-        ...(startDate && { date: { gte: new Date(startDate) } }),
-        ...(endDate && { date: { lte: new Date(endDate) } }),
+        ...dateRange,
       },
       _count: true,
     });
@@ -234,19 +248,11 @@ class AttendanceRepository {
 
     const where = {
       ...(userId && { userId }),
-      ...(date && !startDate && !endDate && {
-        date: {
-          gte: new Date(new Date(date).setHours(0, 0, 0, 0)),
-          lt: new Date(new Date(date).setHours(24, 0, 0, 0)),
-        }
-      }),
-      ...(startDate && !endDate && { date: { gte: new Date(startDate) } }),
-      ...(endDate && !startDate && { date: { lte: new Date(endDate) } }),
+      ...(date && !startDate && !endDate && { date: witaDayBounds(dayKey(date)) }),
+      ...(startDate && !endDate && { date: { gte: witaStartOf(dayKey(startDate)) } }),
+      ...(endDate && !startDate && { date: { lte: witaEndOf(dayKey(endDate)) } }),
       ...(startDate && endDate && {
-        date: {
-          gte: new Date(startDate),
-          lte: new Date(endDate),
-        },
+        date: { gte: witaStartOf(dayKey(startDate)), lte: witaEndOf(dayKey(endDate)) },
       }),
       ...(status && { status }),
       // `department` datang sebagai filter yang sudah tervalidasi (bukan
@@ -289,19 +295,17 @@ class AttendanceRepository {
    * Get daily attendance summary for all users
    */
   async getDailySummary(date) {
-    const targetDate = new Date(date);
-    targetDate.setHours(0, 0, 0, 0);
-
-    const nextDate = new Date(targetDate);
-    nextDate.setDate(nextDate.getDate() + 1);
+    // `date` = tanggal kalender WITA. Jangan pakai setHours (bergantung TZ server).
+    // Attendance.date = tengah malam WITA (16:00Z hari sebelumnya), sedangkan
+    // UserSchedule/PublicHoliday = tengah malam UTC, jadi rentangnya dipisah.
+    const day = dayKey(date);
+    const targetDate = new Date(`${day}T00:00:00.000Z`);
+    const nextDate = new Date(targetDate.getTime() + 24 * 60 * 60 * 1000);
 
     // Get all attendance records for the date
     const records = await prisma.attendance.findMany({
       where: {
-        date: {
-          gte: targetDate,
-          lt: nextDate,
-        },
+        date: witaDayBounds(day),
       },
       include: {
         user: {
@@ -339,7 +343,7 @@ class AttendanceRepository {
     });
 
     // Count employees whose static offDay matches today's day of week
-    const dayOfWeek = targetDate.getDay(); // 0=Sun ... 6=Sat
+    const dayOfWeek = targetDate.getUTCDay(); // 0=Sun ... 6=Sat
     const staticOffDayCount = await prisma.user.count({
       where: {
         isActive: true,

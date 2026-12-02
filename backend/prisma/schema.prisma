@@ -80,6 +80,12 @@ model Attendance {
   status           String    @default("PRESENT")
   lateMinutes      Int       @default(0) @map("late_minutes")
   notes            String?
+  // Sumber record: SELF = pegawai absen sendiri, ADMIN = dicatat admin.
+  // Dipakai dashboard pegawai untuk menampilkan "sudah diabsenkan oleh admin"
+  // dan untuk berhenti menawarkan tombol absen masuk (kolom date unik per
+  // pegawai, jadi record admin memang memblokir clock-in berikutnya).
+  source           String    @default("SELF") @map("source")
+  createdByAdminId Int?      @map("created_by_admin_id")
   createdAt        DateTime  @default(now()) @map("created_at")
   updatedAt        DateTime  @updatedAt @map("updated_at")
 
@@ -91,6 +97,7 @@ model Attendance {
   @@index([status])
   @@index([userId, date])
   @@index([createdAt])
+  @@index([source])
   @@map("attendance")
 }
 

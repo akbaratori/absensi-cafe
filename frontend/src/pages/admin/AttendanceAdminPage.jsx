@@ -10,6 +10,7 @@ import Button from '../../components/shared/Button';
 import { deleteAttendance, deleteAllAttendance, updateAttendance, createAttendance, getUsers, processSickEarlyLeave, fillMissingClockOut } from '../../services/adminService';
 import { getUserSchedule } from '../../services/scheduleService';
 import { showSuccess, showError } from '../../hooks/useToast';
+import { toWitaDateKey, witaDateKeyOffset, witaMonthRangeOf } from '../../utils/dateKey';
 
 const STATUS_OPTIONS = [
   { value: 'PRESENT', label: 'Hadir' },
@@ -54,7 +55,7 @@ const AttendanceAdminPage = () => {
   const [sickModal, setSickModal] = useState(false);
   const [sickForm, setSickForm] = useState({
     userId: '',
-    date: new Date().toISOString().slice(0, 10),
+    date: toWitaDateKey(),
     clockOut: '',
     reason: '',
     convertOffDayDate: '',
@@ -68,11 +69,12 @@ const AttendanceAdminPage = () => {
   const [fillLoading, setFillLoading] = useState(false);
 
   const handleOpenFillModal = () => {
-    const today = new Date();
-    const monthStart = new Date(today.getFullYear(), today.getMonth(), 1);
+    // Tanggal kalender WITA: `toISOString()` pada Date lokal mundur sehari
+    // sebelum pukul 08:00 WITA dan memotong hari terakhir bulan.
+    const month = witaMonthRangeOf();
     setFillForm({
-      from: monthStart.toISOString().slice(0, 10),
-      to: today.toISOString().slice(0, 10),
+      from: month.start,
+      to: toWitaDateKey(),
     });
     setFillPreview(null);
     setFillModal(true);
@@ -118,7 +120,7 @@ const AttendanceAdminPage = () => {
   const handleOpenSickModal = () => {
     setSickForm({
       userId: '',
-      date: new Date().toISOString().slice(0, 10),
+      date: toWitaDateKey(),
       clockOut: toWITAInputValue(new Date().toISOString()),
       reason: 'Izin pulang awal karena sakit',
       convertOffDayDate: '',
@@ -137,16 +139,12 @@ const AttendanceAdminPage = () => {
     const fetchOffDays = async () => {
       setLoadingSchedule(true);
       try {
-        const baseDate = sickForm.date ? new Date(sickForm.date) : new Date();
-        const y = baseDate.getFullYear();
-        const m = baseDate.getMonth();
-        const startDate = new Date(y, m, 1).toISOString().slice(0, 10);
-        const endDate = new Date(y, m + 1, 0).toISOString().slice(0, 10);
+        const { start: startDate, end: endDate } = witaMonthRangeOf(sickForm.date || undefined);
         const res = await getUserSchedule(sickForm.userId, startDate, endDate);
         const list = res.data?.data || res.data || [];
         const offDays = (Array.isArray(list) ? list : [])
           .filter((s) => s.isOffDay)
-          .map((s) => (typeof s.date === 'string' ? s.date.slice(0, 10) : new Date(s.date).toISOString().slice(0, 10)))
+          .map((s) => toWitaDateKey(s.date))
           .sort();
         setUserOffDays(offDays);
       } catch {

@@ -1,5 +1,11 @@
 const config = require('../config');
 
+// Tanggal absensi disimpan sebagai tengah malam WITA dalam UTC
+// (1 Nov WITA = 2026-10-31T16:00:00Z). Batas rentang wajib +08:00, bukan Z.
+const witaStartOf = (dateStr) => new Date(`${dateStr}T00:00:00+08:00`);
+const witaEndOf = (dateStr) => new Date(`${dateStr}T23:59:59.999+08:00`);
+const witaDayBounds = (dateStr) => ({ gte: witaStartOf(dateStr), lte: witaEndOf(dateStr) });
+
 // Offset WITA (Waktu Indonesia Tengah / Makassar) = UTC+8
 const WITA_OFFSET_MS = 8 * 60 * 60 * 1000;
 
@@ -192,7 +198,7 @@ const getPeriodRange = ({ start, end, month, date } = {}) => {
     if (!start && !end && !month && date) {
         const day = iso(date);
         if (!DATE_RE.test(day)) throw invalid(`Format tanggal tidak valid: "${date}". Gunakan YYYY-MM-DD.`);
-        return { start: day, end: day, startDate: new Date(`${day}T00:00:00.000Z`), endDate: new Date(`${day}T23:59:59.999Z`), days: 1 };
+        return { start: day, end: day, startDate: witaStartOf(day), endDate: witaEndOf(day), days: 1 };
     }
 
     // 2. Preset bulan penuh (dipakai panel bulanan).
@@ -203,7 +209,7 @@ const getPeriodRange = ({ start, end, month, date } = {}) => {
         const first = `${month}-01`;
         const lastDay = new Date(Date.UTC(y, m, 0)).getUTCDate(); // hari terakhir bulan itu
         const last = `${month}-${String(lastDay).padStart(2, '0')}`;
-        return { start: first, end: last, startDate: new Date(`${first}T00:00:00.000Z`), endDate: new Date(`${last}T23:59:59.999Z`), days: lastDay };
+        return { start: first, end: last, startDate: witaStartOf(first), endDate: witaEndOf(last), days: lastDay };
     }
 
     // 3. Rentang bebas start..end. Default: end = hari ini WITA, start = awal bulan.
@@ -214,8 +220,8 @@ const getPeriodRange = ({ start, end, month, date } = {}) => {
     if (!DATE_RE.test(rawStart)) throw invalid(`Tanggal mulai tidak valid: "${start}". Gunakan YYYY-MM-DD.`);
     if (!DATE_RE.test(rawEnd)) throw invalid(`Tanggal akhir tidak valid: "${end}". Gunakan YYYY-MM-DD.`);
 
-    const startDate = new Date(`${rawStart}T00:00:00.000Z`);
-    const endDate = new Date(`${rawEnd}T23:59:59.999Z`);
+    const startDate = witaStartOf(rawStart);
+    const endDate = witaEndOf(rawEnd);
 
     if (Number.isNaN(startDate.getTime()) || Number.isNaN(endDate.getTime())) {
         throw invalid('Tanggal tidak dikenali.');
@@ -371,6 +377,9 @@ module.exports = {
   addMinutesToTime,
   getShiftEndInstant,
   formatDurationMinutes,
+  witaStartOf,
+  witaEndOf,
+  witaDayBounds,
   getPeriodRange,
   enumerateDateStrings,
   MAX_REPORT_RANGE_DAYS,

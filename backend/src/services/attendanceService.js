@@ -1,7 +1,7 @@
 const { ErrorCodes } = require('../utils/AppError');
 const attendanceRepository = require('../repositories/attendanceRepository');
 const prisma = require('../utils/database');
-const { getAttendanceConfig, calculateAttendanceStatus, calculateTotalHours, formatLocation, getTodayStart, getTodayEnd, formatStatus, parseStatus, calculateDistance, toWITA, shiftDurationMinutes, getHalfDayThresholdMinutes, addMinutesToTime, getShiftEndInstant, formatDurationMinutes, getPeriodRange, enumerateDateStrings } = require('../utils/attendanceHelpers');
+const { getAttendanceConfig, calculateAttendanceStatus, calculateTotalHours, formatLocation, getTodayStart, getTodayEnd, formatStatus, parseStatus, calculateDistance, toWITA, shiftDurationMinutes, getHalfDayThresholdMinutes, addMinutesToTime, getShiftEndInstant, formatDurationMinutes, getPeriodRange, enumerateDateStrings, witaDayBounds } = require('../utils/attendanceHelpers');
 const swapService = require('./swapService'); // Import SwapService
 const offDayService = require('./offDayService'); // Import OffDayService
 const auditService = require('./auditService');
@@ -490,7 +490,7 @@ class AttendanceService {
       clockIn: record?.clockIn || null,
       clockOut: record?.clockOut || null,
       status: record ? formatStatus(record.status) : null,
-      clockInByAdmin: record?.clockInLocation === 'Manual oleh admin',
+      clockInByAdmin: record?.source === 'ADMIN' || record?.createdByAdminId != null || record?.clockInLocation === 'Manual oleh admin',
       shift: shift,
       canClockIn: !record && !isOffDay && !noSchedule,
       canClockOut: !!(record && !record.clockOut),
@@ -795,33 +795,19 @@ class AttendanceService {
   async processSickEarlyLeave(data, adminId) {
     const { userId, date, clockOut, reason, convertOffDayDate } = data;
 
-    // Boundary pencarian hari (WITA +08:00 & UTC)
+    // Tengah malam WITA, format kolom Attendance.date untuk record baru.
     const startDate = new Date(`${date}T00:00:00+08:00`);
-    const endDate = new Date(`${date}T23:59:59+08:00`);
 
-    // 1. Cari record Attendance hari tersebut
+    // 1. Cari record Attendance hari tersebut.
+    // Hanya batas WITA. Batas `Z` (00:00Z-23:59Z) ikut menangkap record hari
+    // BERIKUTNYA (disimpan `${date}T16:00Z`), sehingga pulang sakit bisa
+    // menimpa absensi tanggal yang salah.
     let record = await prisma.attendance.findFirst({
       where: {
         userId: parseInt(userId),
-        date: {
-          gte: new Date(`${date}T00:00:00.000Z`),
-          lte: new Date(`${date}T23:59:59.999Z`),
-        },
+        date: witaDayBounds(date),
       },
     });
-
-    // Fallback jika disimpan dengan boundary WITA
-    if (!record) {
-      record = await prisma.attendance.findFirst({
-        where: {
-          userId: parseInt(userId),
-          date: {
-            gte: startDate,
-            lte: endDate,
-          },
-        },
-      });
-    }
 
     const clockOutDate = clockOut ? new Date(clockOut) : new Date();
 
@@ -1040,7 +1026,8 @@ class AttendanceService {
    * Admin: Get daily summary
    */
   async getDailySummary(date) {
-    const queryDate = date || new Date().toLocaleDateString('en-CA');
+    // Default "hari ini" WITA, bukan zona waktu server.
+    const queryDate = date || toWITADateString(new Date());
 
     const result = await attendanceRepository.getDailySummary(queryDate);
 
@@ -1082,8 +1069,9 @@ class AttendanceService {
     // If no userId, return monthly summary for all users (like daily report but for month)
     if (!userId) {
       const [year, monthNum] = month.split('-').map(Number);
-      const startDate = new Date(year, monthNum - 1, 1).toISOString().split('T')[0];
-      const endDate = new Date(year, monthNum, 0).toISOString().split('T')[0];
+      const lastDay = new Date(Date.UTC(year, monthNum, 0)).getUTCDate();
+      const startDate = `${month}-01`;
+      const endDate = `${month}-${String(lastDay).padStart(2, '0')}`;
 
       const result = await this.getAll({
         startDate,
@@ -1639,6 +1627,8 @@ class AttendanceService {
         notes: notes || `Ditambahkan manual oleh admin (ID: ${adminId})`,
         clockInLocation: 'Manual oleh admin',
         clockOutLocation: clockOutISO ? 'Manual oleh admin' : null,
+        source: 'ADMIN',
+        createdByAdminId: adminId,
       },
     });
 

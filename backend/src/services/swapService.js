@@ -4,6 +4,7 @@ const notificationService = require('./notificationService');
 const rotationService = require('./rotationService');
 const { canTransition } = require('../utils/swapStateMachine');
 const { validateSwapEligibility } = require('../utils/conflictValidator');
+const { witaDayBounds } = require('../utils/attendanceHelpers');
 
 class SwapService {
   /**
@@ -516,13 +517,17 @@ class SwapService {
       throw new AppError(transition.error, 400, 'INVALID_TRANSITION');
     }
 
-    // Guard: cek apakah salah satu karyawan sudah absen pada hari tsb
+    // Guard: cek apakah salah satu karyawan sudah absen pada hari tsb.
+    // ShiftSwap.date = tengah malam UTC, Attendance.date = tengah malam WITA
+    // (16:00Z hari sebelumnya). Kesamaan persis tidak pernah cocok, jadi pakai
+    // rentang hari WITA dari tanggal kalender swap.
+    const swapAttendanceDate = witaDayBounds(swap.date.toISOString().slice(0, 10));
     const [reqAttendance, tgtAttendance] = await Promise.all([
       prisma.attendance.findFirst({
-        where: { userId: swap.requesterId, date: swap.date },
+        where: { userId: swap.requesterId, date: swapAttendanceDate },
       }),
       prisma.attendance.findFirst({
-        where: { userId: swap.targetUserId, date: swap.date },
+        where: { userId: swap.targetUserId, date: swapAttendanceDate },
       }),
     ]);
 

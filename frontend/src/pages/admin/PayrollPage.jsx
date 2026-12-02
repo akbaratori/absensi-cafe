@@ -4,13 +4,14 @@ import Card from '../../components/shared/Card';
 import Button from '../../components/shared/Button';
 import Input from '../../components/shared/Input';
 import api from '../../services/api';
+import { toWitaDateKey, witaMonthRangeOf } from '../../utils/dateKey';
 
 const PayrollPage = () => {
     const [loading, setLoading] = useState(false);
     const [data, setData] = useState([]);
     const [filters, setFilters] = useState({
-        startDate: new Date(new Date().getFullYear(), new Date().getMonth(), 1).toISOString().split('T')[0],
-        endDate: new Date().toISOString().split('T')[0],
+        startDate: witaMonthRangeOf().start,
+        endDate: toWitaDateKey(),
     });
 
     const handleSearch = async (e) => {
