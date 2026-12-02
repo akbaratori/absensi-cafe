@@ -6,6 +6,7 @@ const createAttendanceFormData = (location, notes, photo) => {
   if (location) {
     formData.append('location[latitude]', location.latitude);
     formData.append('location[longitude]', location.longitude);
+    if (location.accuracy != null) formData.append('location[accuracy]', location.accuracy);
   }
   if (notes) formData.append('notes', notes);
   if (photo) {

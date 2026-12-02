@@ -745,10 +745,10 @@ const AttendanceAdminPage = () => {
         <div className="space-y-4">
           <p className="text-sm text-gray-600 dark:text-gray-300">
             Untuk record yang lupa clock-out. Jam pulang diisi otomatis =
-            <span className="font-medium"> akhir shift + 1 jam</span>, lalu durasi kerja dinilai ulang:
-            kurang dari setengah shift &rarr; <span className="font-medium">Tidak Hadir</span>,
-            setengah sampai hampir penuh &rarr; <span className="font-medium">Setengah Hari</span>.
-            Keduanya memotong jatah libur 1 hari.
+            <span className="font-medium"> akhir shift + 1 jam</span>. Status absen
+            <span className="font-medium"> tidak berubah</span> dan jatah libur
+            <span className="font-medium"> tidak dipotong</span>. Bila pegawai memang pulang lebih awal,
+            ubah statusnya manual lewat tombol edit.
           </p>
 
           <div className="grid grid-cols-2 gap-3">
@@ -786,12 +786,12 @@ const AttendanceAdminPage = () => {
                   <p className="text-xs text-gray-500">Tanpa jam pulang</p>
                 </div>
                 <div className="bg-green-50 dark:bg-green-900/20 rounded-lg p-2">
-                  <p className="text-lg font-bold text-green-700 dark:text-green-400">{fillPreview.fullDay}</p>
-                  <p className="text-xs text-gray-500">Hadir penuh</p>
+                  <p className="text-lg font-bold text-green-700 dark:text-green-400">{fillPreview.filled ?? fillPreview.fullDay}</p>
+                  <p className="text-xs text-gray-500">Akan diisi</p>
                 </div>
-                <div className="bg-red-50 dark:bg-red-900/20 rounded-lg p-2">
-                  <p className="text-lg font-bold text-red-700 dark:text-red-400">{fillPreview.cutDays}</p>
-                  <p className="text-xs text-gray-500">Potong jatah 1 hari</p>
+                <div className="bg-gray-50 dark:bg-gray-800 rounded-lg p-2">
+                  <p className="text-lg font-bold text-gray-700 dark:text-gray-300">{fillPreview.skipped}</p>
+                  <p className="text-xs text-gray-500">Dilewati</p>
                 </div>
               </div>
 
@@ -815,7 +815,7 @@ const AttendanceAdminPage = () => {
                         <td className="px-2 py-1.5">{r.clockIn || '-'}</td>
                         <td className="px-2 py-1.5">{r.clockOut || '-'}</td>
                         <td className="px-2 py-1.5">{r.workedLabel || '-'}</td>
-                        <td className={`px-2 py-1.5 font-medium ${r.action === 'POTONG JATAH 1 HARI' ? 'text-red-600 dark:text-red-400' : r.action === 'HADIR PENUH' ? 'text-green-600 dark:text-green-400' : 'text-gray-500'}`}>
+                        <td className={`px-2 py-1.5 font-medium ${r.action === 'SKIPPED' ? 'text-gray-500' : 'text-green-600 dark:text-green-400'}`}>
                           {r.action === 'SKIPPED' ? `Dilewati: ${r.reason}` : `${r.newStatus} — ${r.action}`}
                         </td>
                       </tr>
@@ -824,9 +824,9 @@ const AttendanceAdminPage = () => {
                 </table>
               </div>
 
-              {fillPreview.cutDays > 0 && (
-                <p className="text-xs text-red-600 dark:text-red-400">
-                  {fillPreview.cutDays} record akan memotong jatah libur 1 hari. Periksa daftar di atas sebelum menekan Terapkan.
+              {fillPreview.skipped > 0 && (
+                <p className="text-xs text-amber-600 dark:text-amber-400">
+                  {fillPreview.skipped} record dilewati dan perlu diisi manual lewat tombol edit.
                 </p>
               )}
             </div>

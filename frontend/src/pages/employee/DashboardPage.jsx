@@ -230,6 +230,7 @@ const DashboardPage = () => {
           location = {
             latitude: position.coords.latitude,
             longitude: position.coords.longitude,
+            accuracy: position.coords.accuracy,
           };
         } catch (geoError) {
           console.warn('Geolocation failed:', geoError);
@@ -272,6 +273,7 @@ const DashboardPage = () => {
           location = {
             latitude: position.coords.latitude,
             longitude: position.coords.longitude,
+            accuracy: position.coords.accuracy,
           };
         } catch (geoError) {
           console.warn('Geolocation failed:', geoError);
