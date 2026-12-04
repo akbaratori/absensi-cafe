@@ -222,8 +222,12 @@ class RotationController {
         try {
             // weekStart opsional: dipakai UI untuk pratinjau rotasi minggu tertentu
             // (mis. minggu depan) lewat GET /rotation/:id?weekStart=YYYY-MM-DD.
-            const { weekStart } = req.query;
-            const position = await rotationService.getPosition(parseInt(req.params.id), weekStart);
+            // month opsional ('YYYY-MM'): kembalikan roster EFEKTIF bulan itu
+            // (snapshot bila ada) untuk editor roster bulan depan.
+            const { weekStart, month } = req.query;
+            const position = await rotationService.getPosition(
+                parseInt(req.params.id), weekStart, month || null
+            );
             return successResponse(res, 200, position, 'Detail posisi berhasil dimuat');
         } catch (err) {
             next(err);
@@ -306,6 +310,45 @@ class RotationController {
                 parseInt(req.params.id), parseInt(userId)
             );
             return successResponse(res, 200, result, 'Anggota roster berhasil dihapus');
+        } catch (err) {
+            next(err);
+        }
+    }
+
+    async getRosterMonth(req, res, next) {
+        try {
+            const { month } = req.query;
+            if (!month) throw missingFields();
+            const result = await rotationService.getRosterMonth(
+                parseInt(req.params.id), month
+            );
+            return successResponse(res, 200, result, 'Roster bulan berhasil dimuat');
+        } catch (err) {
+            next(err);
+        }
+    }
+
+    async saveRosterMonth(req, res, next) {
+        try {
+            const { month, roster } = req.body;
+            if (!month || !Array.isArray(roster)) throw missingFields();
+            const result = await rotationService.saveRosterMonth(
+                parseInt(req.params.id), month, roster
+            );
+            return successResponse(res, 200, result, 'Roster bulan berhasil disimpan');
+        } catch (err) {
+            next(err);
+        }
+    }
+
+    async deleteRosterMonth(req, res, next) {
+        try {
+            const { month } = req.query;
+            if (!month) throw missingFields();
+            const result = await rotationService.deleteRosterMonth(
+                parseInt(req.params.id), month
+            );
+            return successResponse(res, 200, result, 'Roster bulan berhasil dihapus');
         } catch (err) {
             next(err);
         }

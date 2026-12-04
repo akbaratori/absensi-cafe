@@ -23,6 +23,12 @@ const nextMondayISO = () => {
   return mondayISO(x);
 };
 
+/** Bulan berjalan 'YYYY-MM' — dipakai membedakan edit roster live vs bulan depan. */
+const currentMonthISO = () => {
+  const n = new Date();
+  return `${n.getFullYear()}-${String(n.getMonth() + 1).padStart(2, '0')}`;
+};
+
 /**
  * Geser tanggal ISO sebanyak `n` hari.
  * Memakai UTC supaya sama dengan cara modal "Ubah Shift" menghitung hari —
@@ -757,6 +763,14 @@ export default function RotationManagementPage() {
   const [rosterDraft, setRosterDraft] = useState([]); // urutan rotasi di modal (belum disimpan)
   const [shiftRangeModal, setShiftRangeModal] = useState(false); // modal "Ubah Shift" (rentang tanggal)
 
+  // State editor roster BULANAN: draft yang diedit di modal "Atur Roster".
+  // editRosterMonth === null -> edit roster live bulan berjalan;
+  // selain itu -> edit/simpan snapshot roster untuk bulan tersebut.
+  const [editRoster, setEditRoster] = useState([]);
+  const [editRosterMonth, setEditRosterMonth] = useState(null);
+  // Snapshot roster untuk bulan yang sedang DIBUKA (di panel), dipakai indikator.
+  const [monthRosterSnapshot, setMonthRosterSnapshot] = useState(null);
+
   // Current step detection
   const currentStep = !positions.length ? 1
     : !selectedPosition ? 1
@@ -842,6 +856,26 @@ export default function RotationManagementPage() {
         if (!cancelled) setMonthSchedule(res.data?.data || []);
       } catch {
         if (!cancelled) setMonthSchedule([]);
+      }
+    })();
+    return () => { cancelled = true; };
+  }, [selectedPosition?.id, month]);
+
+  // Muat snapshot roster bulan yang sedang dibuka (untuk indikator "roster
+  // kustom"). Bulan berjalan tidak punya snapshot -> null. Bulan lain yang
+  // belum disimpan snapshot -> array kosong [].
+  useEffect(() => {
+    if (!selectedPosition?.id || !month || month === currentMonthISO()) {
+      setMonthRosterSnapshot(null);
+      return;
+    }
+    let cancelled = false;
+    (async () => {
+      try {
+        const res = await rotationService.getRosterMonth(selectedPosition.id, month);
+        if (!cancelled) setMonthRosterSnapshot(res.data?.data?.roster || []);
+      } catch {
+        if (!cancelled) setMonthRosterSnapshot([]);
       }
     })();
     return () => { cancelled = true; };
@@ -933,23 +967,77 @@ export default function RotationManagementPage() {
     }
   };
 
+  /**
+   * Buka modal "Atur Roster" dengan draft yang sesuai bulan yang sedang dibuka:
+   * - bulan berjalan -> edit roster live (perilaku lama);
+   * - bulan lain     -> edit/simpan snapshot bulan itu; bila belum ada snapshot,
+   *                     salin roster live sebagai draft awal.
+   */
+  const openRosterEditor = async () => {
+    if (!selectedPosition) return;
+    if (month === currentMonthISO()) {
+      setEditRoster((roster || []).map((r) => ({ ...r })));
+      setEditRosterMonth(null);
+    } else {
+      setEditRosterMonth(month);
+      try {
+        const res = await rotationService.getRosterMonth(selectedPosition.id, month);
+        const snap = res.data?.data?.roster || [];
+        setEditRoster(
+          snap.length
+            ? snap.map((r) => ({ userId: r.userId, user: r.user, shiftNumber: r.shiftNumber }))
+            : (roster || []).map((r) => ({ ...r })),
+        );
+      } catch (err) {
+        toast.error('Gagal memuat roster bulan: ' + (err.response?.data?.message || err.message));
+        setEditRoster((roster || []).map((r) => ({ ...r })));
+      }
+    }
+    setRosterModal(true);
+  };
+
   const handleSaveRoster = async () => {
     try {
       // Urutan yang tampil di modal = URUTAN ROTASI. Jangan diurutkan ulang
       // berdasarkan `shift` (perilaku lama) karena itu mengacak urutan rotasi
       // yang justru dipakai generate.
-      await rotationService.setRoster(
-        selectedPosition.id,
-        roster.map((r, i) => ({
-          userId: r.userId,
-          shiftNumber: r.shiftNumber || (i < (selectedPosition?.rotationPreview?.shift1Count ?? selectedPosition?.shift1Capacity ?? 1) ? 1 : 2),
-        })),
-      );
-      toast.success('Roster berhasil disimpan');
+      const entries = editRoster.map((r, i) => ({
+        userId: r.userId,
+        shiftNumber: r.shiftNumber || (i < (selectedPosition?.rotationPreview?.shift1Count ?? selectedPosition?.shift1Capacity ?? 1) ? 1 : 2),
+      }));
+
+      if (editRosterMonth) {
+        // Simpan snapshot roster untuk BULAN yang dibuka — hanya menyentuh
+        // tabel bulanan, tidak mengubah roster bulan berjalan.
+        await rotationService.saveRosterMonth(selectedPosition.id, editRosterMonth, entries);
+        toast.success(`Roster bulan ${editRosterMonth} berhasil disimpan`);
+      } else {
+        await rotationService.setRoster(selectedPosition.id, entries);
+        toast.success('Roster berhasil disimpan');
+      }
       setRosterModal(false);
       openPosition(selectedPosition);
+      if (editRosterMonth) setMonthRosterSnapshot(editRoster);
     } catch (err) {
       toast.error('Gagal simpan roster: ' + (err.response?.data?.message || err.message));
+    }
+  };
+
+  /**
+   * Hapus snapshot roster untuk bulan yang sedang diedit. Setelah dihapus,
+   * generate bulan itu kembali memakai roster bulan berjalan (perilaku lama).
+   */
+  const handleDeleteRosterMonth = async () => {
+    if (!editRosterMonth) return;
+    if (!window.confirm(`Hapus roster kustom untuk bulan ${editRosterMonth}? Generate bulan itu akan kembali memakai roster bulan berjalan.`)) return;
+    try {
+      await rotationService.deleteRosterMonth(selectedPosition.id, editRosterMonth);
+      toast.success(`Roster kustom ${editRosterMonth} dihapus`);
+      setRosterModal(false);
+      setMonthRosterSnapshot([]);
+      openPosition(selectedPosition);
+    } catch (err) {
+      toast.error('Gagal hapus roster bulan: ' + (err.response?.data?.message || err.message));
     }
   };
 
@@ -1122,18 +1210,18 @@ export default function RotationManagementPage() {
   };
 
   const addToRoster = (user) => {
-    if (roster.find((r) => r.userId === user.id)) return toast.error('User sudah ada di roster');
+    if (editRoster.find((r) => r.userId === user.id)) return toast.error('User sudah ada di roster');
     // Ditempel di AKHIR urutan rotasi: paling belakang artinya paling akhir
     // mendapat giliran Shift 1. Urutan bisa diubah lewat tombol ↑ ↓.
-    setRoster([...roster, { userId: user.id, user }]);
+    setEditRoster([...editRoster, { userId: user.id, user }]);
   };
-  const removeFromRoster = (userId) => setRoster(roster.filter((r) => r.userId !== userId));
+  const removeFromRoster = (userId) => setEditRoster(editRoster.filter((r) => r.userId !== userId));
   const moveRoster = (idx, dir) => {
-    const next = [...roster];
+    const next = [...editRoster];
     const target = idx + dir;
     if (target < 0 || target >= next.length) return;
     [next[idx], next[target]] = [next[target], next[idx]];
-    setRoster(next);
+    setEditRoster(next);
   };
 
   // Pratinjau rotasi minggu ini / minggu depan (dihitung di backend dengan rumus
@@ -1255,6 +1343,18 @@ export default function RotationManagementPage() {
                     <span className="w-5 h-5 bg-green-600 text-white text-xs rounded-full flex items-center justify-center font-bold">2</span>
                     Roster — {selectedPosition.name}
                     <span className="text-xs font-normal text-gray-500">({roster.length} anggota)</span>
+                    {monthRosterSnapshot && monthRosterSnapshot.length > 0 && (
+                      <span className="text-[10px] font-medium px-1.5 py-0.5 rounded-full bg-amber-100 dark:bg-amber-900/40 text-amber-700 dark:text-amber-300"
+                        title={`Bulan ${month} memakai roster kustom (tersimpan terpisah, tidak mengubah roster bulan berjalan)`}>
+                        roster kustom {month}
+                      </span>
+                    )}
+                    {Array.isArray(monthRosterSnapshot) && monthRosterSnapshot.length === 0 && (
+                      <span className="text-[10px] font-normal px-1.5 py-0.5 rounded-full bg-gray-100 dark:bg-gray-700 text-gray-500 dark:text-gray-400"
+                        title={`Bulan ${month} belum punya roster kustom — generate akan memakai roster bulan berjalan`}>
+                        ikut roster berjalan
+                      </span>
+                    )}
                   </h2>
                   <div className="flex items-center gap-1.5">
                     <button
@@ -1265,7 +1365,7 @@ export default function RotationManagementPage() {
                       🔁 Ubah Shift
                     </button>
                     <button
-                      onClick={() => setRosterModal(true)}
+                      onClick={() => openRosterEditor()}
                       className="px-3 py-1.5 bg-green-600 text-white rounded-lg hover:bg-green-700 text-xs font-medium"
                     >
                       ✏️ Atur Roster
@@ -1656,12 +1756,22 @@ export default function RotationManagementPage() {
       {rosterModal && (
         <div className="fixed inset-0 bg-black/60 flex items-center justify-center z-50 p-4">
           <div className="bg-white dark:bg-gray-800 rounded-2xl shadow-xl p-6 w-full max-w-lg max-h-[85vh] overflow-y-auto">
-            <div className="flex items-center justify-between mb-4">
-              <h2 className="text-lg font-semibold text-gray-800 dark:text-gray-100">Atur Roster — {selectedPosition?.name}</h2>
+            <div className="flex items-center justify-between mb-3">
+              <h2 className="text-lg font-semibold text-gray-800 dark:text-gray-100">
+                Atur Roster — {selectedPosition?.name}
+                {editRosterMonth ? ` (${editRosterMonth})` : ''}
+              </h2>
               <button onClick={() => setRosterModal(false)} className="text-gray-400 hover:text-gray-600 text-xl">✕</button>
             </div>
 
-            <p className="text-xs text-gray-500 dark:text-gray-400 mb-4 -mt-2">
+            {editRosterMonth && (
+              <p className="text-xs text-amber-700 dark:text-amber-300 bg-amber-50 dark:bg-amber-900/20 border border-amber-200 dark:border-amber-800 rounded-lg p-2 mb-3">
+                Mengedit roster untuk bulan <b>{editRosterMonth}</b> saja. Perubahan tersimpan
+                terpisah dan <b>tidak mengubah</b> roster bulan berjalan.
+              </p>
+            )}
+
+            <p className="text-xs text-gray-500 dark:text-gray-400 mb-4 -mt-1">
               Urutan di bawah adalah <span className="font-medium">urutan rotasi</span>. Tiap Senin urutan itu
               digeser {selectedPosition?.rotationPreview?.step ?? selectedPosition?.shift1Capacity ?? 1} posisi,
               sehingga Shift 1 dan Shift 2 bertukar otomatis
@@ -1687,7 +1797,7 @@ export default function RotationManagementPage() {
               >
                 <option value="" disabled>Pilih pegawai untuk ditambahkan...</option>
                 {users.filter((u) => u.role !== 'ADMIN').map((u) => {
-                  const inRoster = roster.some((r) => r.userId === u.id);
+                  const inRoster = editRoster.some((r) => r.userId === u.id);
                   return (
                     <option key={u.id} value={u.id} disabled={inRoster}>
                       {getUserName(u)}{inRoster ? ' ✓ Sudah di roster' : ''}
@@ -1700,16 +1810,16 @@ export default function RotationManagementPage() {
             {/* Daftar roster */}
             <div className="mb-4">
               <div className="flex items-center justify-between mb-2">
-                <span className="text-sm font-medium text-gray-600 dark:text-gray-300">Urutan Rotasi ({roster.length})</span>
-                {roster.length > 0 && (
-                  <button onClick={() => setRoster([])} className="text-xs text-red-500 hover:text-red-700">Hapus Semua</button>
+                <span className="text-sm font-medium text-gray-600 dark:text-gray-300">Urutan Rotasi ({editRoster.length})</span>
+                {editRoster.length > 0 && (
+                  <button onClick={() => setEditRoster([])} className="text-xs text-red-500 hover:text-red-700">Hapus Semua</button>
                 )}
               </div>
-              {roster.length === 0 ? (
+              {editRoster.length === 0 ? (
                 <p className="text-gray-400 text-sm text-center py-4">Belum ada anggota</p>
               ) : (
                 <ul className="space-y-1.5">
-                  {roster.map((r, idx) => {
+                  {editRoster.map((r, idx) => {
                     const previewIdx = (selectedPosition?.rotationPreview?.shift1UserIds || []).indexOf(r.userId);
                     return (
                     <li key={r.userId} className="flex items-center justify-between bg-gray-50 dark:bg-gray-700 rounded-lg px-3 py-2">
@@ -1722,7 +1832,7 @@ export default function RotationManagementPage() {
                       </span>
                       <div className="flex items-center gap-1">
                         <button onClick={() => moveRoster(idx, -1)} disabled={idx === 0} className="px-1.5 py-1 text-gray-500 disabled:opacity-30">↑</button>
-                        <button onClick={() => moveRoster(idx, 1)} disabled={idx === roster.length - 1} className="px-1.5 py-1 text-gray-500 disabled:opacity-30">↓</button>
+                        <button onClick={() => moveRoster(idx, 1)} disabled={idx === editRoster.length - 1} className="px-1.5 py-1 text-gray-500 disabled:opacity-30">↓</button>
                         <button onClick={() => removeFromRoster(r.userId)} className="px-1.5 py-1 text-red-500 hover:text-red-700">✕</button>
                       </div>
                     </li>
@@ -1733,8 +1843,18 @@ export default function RotationManagementPage() {
             </div>
 
             <div className="flex justify-end gap-2 border-t border-gray-200 dark:border-gray-700 pt-4">
+              {editRosterMonth && monthRosterSnapshot && monthRosterSnapshot.length > 0 && (
+                <button
+                  onClick={handleDeleteRosterMonth}
+                  className="px-4 py-2 mr-auto bg-red-50 dark:bg-red-900/30 text-red-600 dark:text-red-300 border border-red-200 dark:border-red-800 rounded-lg text-sm hover:bg-red-100 dark:hover:bg-red-900/50 font-medium"
+                >
+                  Hapus roster kustom
+                </button>
+              )}
               <button onClick={() => setRosterModal(false)} className="px-4 py-2 bg-gray-100 dark:bg-gray-700 text-gray-700 dark:text-gray-200 rounded-lg text-sm">Batal</button>
-              <button onClick={handleSaveRoster} className="px-4 py-2 bg-green-600 text-white rounded-lg text-sm hover:bg-green-700 font-medium">Simpan Roster</button>
+              <button onClick={handleSaveRoster} className="px-4 py-2 bg-green-600 text-white rounded-lg text-sm hover:bg-green-700 font-medium">
+                {editRosterMonth ? `Simpan roster untuk ${editRosterMonth} saja` : 'Simpan Roster'}
+              </button>
             </div>
           </div>
         </div>

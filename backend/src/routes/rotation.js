@@ -40,6 +40,14 @@ router.delete('/backups/:id', authorize('ADMIN'), backupController.deleteBackup.
 // Position management (ADMIN only)
 router.get('/', authorize('ADMIN'), rotationController.listPositions);
 router.post('/', authorize('ADMIN'), rotationController.createPosition);
+
+// Roster snapshot per bulan ('YYYY-MM') — WAJIB di atas route '/:id' agar tidak
+// tertangkap sebagai parameter id. Simpan/edit/hapus roster bulan DEPAN secara
+// terpisah tanpa menyentuh roster bulan berjalan.
+router.get('/:id/roster-month', authorize('ADMIN'), rotationController.getRosterMonth);
+router.put('/:id/roster-month', authorize('ADMIN'), rotationController.saveRosterMonth);
+router.delete('/:id/roster-month', authorize('ADMIN'), rotationController.deleteRosterMonth);
+
 router.get('/:id', authorize('ADMIN'), rotationController.getPosition);
 router.put('/:id', authorize('ADMIN'), rotationController.updatePosition);
 router.get('/:id/jobdesks', authorize('ADMIN'), rotationController.listJobdesks);

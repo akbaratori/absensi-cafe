@@ -121,6 +121,69 @@ function dayOffsetOfMonth(date) {
 }
 
 class RotationService {
+  // ---------- Roster bulanan (snapshot bulan, terpisah dari roster live) ----------
+
+  /** 'YYYY-MM' dari sebuah tanggal (UTC), dipakai menentukan bulan sebuah minggu. */
+  _monthISO(date) {
+    const d = toDateOnly(date);
+    return `${d.getUTCFullYear()}-${String(d.getUTCMonth() + 1).padStart(2, '0')}`;
+  }
+
+  /** Baris snapshot roster untuk satu posisi + bulan, atau null bila belum ada. */
+  async _rosterSnapshot(positionId, monthISO) {
+    const rows = await prisma.positionRosterMonth.findMany({
+      where: { positionId, month: monthISO },
+      orderBy: { orderIndex: 'asc' },
+      include: { user: { select: { id: true, fullName: true } } },
+    });
+    return rows.length ? rows : null;
+  }
+
+  /**
+   * Titik acuan rotasi untuk sebuah bulan snapshot: index 0 di Senin pertama
+   * yang minggunya beririsan dengan bulan itu. Dipakai generate + pratinjau
+   * supaya bulan snapshot berdiri sendiri (tidak menggantung pada
+   * RotationState global yang dipakai bulan berjalan).
+   */
+  _monthAnchor(monthISO) {
+    const [year, month] = monthISO.split('-').map(Number);
+    const mondays = this._mondaysOverlappingMonth(year, month - 1);
+    return {
+      anchorWeekStart: getMonday(mondays.length ? mondays[0] : new Date(Date.UTC(year, month - 1, 1))),
+      anchorIndex: 0,
+    };
+  }
+
+  /**
+   * Resolve roster EFEKTIF untuk sebuah minggu (Senin `monday`):
+   * - bulan dari Senin punya snapshot -> pakai snapshot (roster bulan itu),
+   *   disertai anchor bulan snapshot;
+   * - belum ada snapshot -> pakai roster live (perilaku lama).
+   *
+   * @returns {{ rosters: Array, isSnapshot: boolean, monthISO: string, anchor: object|null }}
+   */
+  async _resolveEffectiveRoster(positionId, monday) {
+    const monthISO = this._monthISO(monday);
+    const snapshot = await this._rosterSnapshot(positionId, monthISO);
+    if (snapshot) {
+      return { rosters: snapshot, isSnapshot: true, monthISO, anchor: this._monthAnchor(monthISO) };
+    }
+    const raw = await prisma.positionRoster.findMany({
+      where: { positionId },
+      orderBy: { orderIndex: 'asc' },
+      include: { user: { select: { id: true, fullName: true } } },
+    });
+    // Dedupe roster berdasarkan userId (sama seperti getPosition): entri
+    // duplikat legacy akan membuat user dihitung dua kali saat rotasi.
+    const seen = new Set();
+    const rosters = raw.filter((r) => {
+      if (seen.has(r.userId)) return false;
+      seen.add(r.userId);
+      return true;
+    });
+    return { rosters, isSnapshot: false, monthISO, anchor: null };
+  }
+
   // ---------- Positions ----------
 
   async listPositions(includeDetails = true) {
@@ -155,44 +218,67 @@ class RotationService {
     return result;
   }
 
-  async getPosition(positionId, weekStart) {
+  async getPosition(positionId, weekStart, monthISO) {
     const position = await prisma.position.findUnique({
       where: { id: positionId },
     });
     if (!position) {
       throw new AppError(`Posisi dengan ID ${positionId} tidak ditemukan`, 404, 'NOT_FOUND');
     }
-    const rawRosters = await prisma.positionRoster.findMany({
-      where: { positionId },
-      orderBy: { orderIndex: 'asc' },
-      include: { user: { select: { id: true, fullName: true } } },
-    });
-    // Dedupe roster berdasarkan userId: jika seorang user terdaftar dua kali
-    // (data legacy), rotasi akan menghitung dia dua kali dan hasil dedupe di
-    // generateWeek membuat dia HILANG dari salah satu shift. Ambil entri
-    // pertama per user agar setiap user hanya dihitung sekali.
-    const seen = new Set();
-    const rosters = rawRosters.filter((r) => {
-      if (seen.has(r.userId)) return false;
-      seen.add(r.userId);
-      return true;
-    });
+
     const rotationState = await prisma.rotationState.findFirst({
       where: { positionId },
     });
+
+    // Bulan yang diminta (opsional): kembalikan roster EFEKTIF bulan itu
+    // (snapshot bila ada, roster live bila belum) supaya UI bisa menampilkan
+    // dan mengedit roster bulan depan secara terpisah.
+    let rosters;
+    let rosterIsSnapshot = false;
+    let previewAnchor = null;
+    let monthFirstMonday = null;
+    if (monthISO) {
+      // Senin PERTAMA di dalam bulan itu (bukan Senin dari minggu tanggal 1,
+      // yang bisa jatuh di bulan sebelumnya, mis. 2027-01-01 -> 2026-12-28).
+      const firstDay = new Date(`${monthISO}-01T00:00:00Z`);
+      monthFirstMonday = getMonday(firstDay);
+      if (monthFirstMonday < firstDay) monthFirstMonday = addDays(monthFirstMonday, 7);
+      const effective = await this._resolveEffectiveRoster(positionId, monthFirstMonday);
+      rosters = effective.rosters;
+      rosterIsSnapshot = effective.isSnapshot;
+      previewAnchor = effective.anchor;
+    } else {
+      const rawRosters = await prisma.positionRoster.findMany({
+        where: { positionId },
+        orderBy: { orderIndex: 'asc' },
+        include: { user: { select: { id: true, fullName: true } } },
+      });
+      // Dedupe roster berdasarkan userId: jika seorang user terdaftar dua kali
+      // (data legacy), rotasi akan menghitung dia dua kali dan hasil dedupe di
+      // generateWeek membuat dia HILANG dari salah satu shift. Ambil entri
+      // pertama per user agar setiap user hanya dihitung sekali.
+      const seen = new Set();
+      rosters = rawRosters.filter((r) => {
+        if (seen.has(r.userId)) return false;
+        seen.add(r.userId);
+        return true;
+      });
+    }
+
     const jobdesks = await prisma.positionJobdesk.findMany({
       where: { positionId },
       orderBy: [{ orderIndex: 'asc' }, { id: 'asc' }],
     });
     // Pratinjau rotasi: supaya UI bisa menunjukkan siapa di Shift 1/2 minggu itu
     // (roster = URUTAN rotasi, bukan penugasan shift tetap).
-    const previewWeekStart = weekStart || new Date();
+    const previewWeekStart = weekStart || monthFirstMonday || new Date();
     const rotationPreview = this.buildRotationPreview(
       { ...position, rotationState },
       rosters,
       previewWeekStart,
+      previewAnchor,
     );
-    return { ...position, rosters, rotationState, jobdesks, rotationPreview };
+    return { ...position, rosters, rosterIsSnapshot, rotationState, jobdesks, rotationPreview };
   }
 
   // ---------- Jobdesk (rotasi harian) ----------
@@ -491,6 +577,98 @@ class RotationService {
     return this.getPosition(positionId);
   }
 
+  /**
+   * GET roster snapshot untuk satu posisi + bulan ('YYYY-MM').
+   * Return null bila belum ada snapshot (frontend akan menampilkan salinan
+   * roster live sebagai draft).
+   */
+  async getRosterMonth(positionId, monthISO) {
+    if (!/^\d{4}-\d{2}$/.test(monthISO || '')) {
+      throw new AppError('Format bulan harus YYYY-MM', 400, 'VALIDATION_ERROR');
+    }
+    await this.getPosition(positionId);
+    const rows = await this._rosterSnapshot(positionId, monthISO);
+    return {
+      month: monthISO,
+      isSnapshot: !!rows,
+      roster: rows || [],
+    };
+  }
+
+  /**
+   * PUT roster snapshot untuk satu posisi + bulan ('YYYY-MM').
+   * HANYA menulis position_roster_months — tidak menyentuh PositionRoster,
+   * RotationState, WeeklySchedule, UserSchedule, maupun attendance.
+   * Semua anggota harus user aktif.
+   */
+  async saveRosterMonth(positionId, monthISO, entries) {
+    if (!/^\d{4}-\d{2}$/.test(monthISO || '')) {
+      throw new AppError('Format bulan harus YYYY-MM', 400, 'VALIDATION_ERROR');
+    }
+    await this.getPosition(positionId);
+
+    if (!Array.isArray(entries) || entries.length === 0) {
+      throw new AppError('Roster minimal berisi 1 karyawan', 400, 'VALIDATION_ERROR');
+    }
+
+    const normalized = entries.map((e, index) => {
+      const userId = typeof e === 'number' ? e : e?.userId;
+      const shiftNumber = typeof e === 'number' ? 1 : (e?.shiftNumber || 1);
+      return { userId, shiftNumber, orderIndex: index };
+    });
+
+    // Dedupe userId (entri duplikat legacy/jagoan) supaya tidak melanggar
+    // unique (positionId, month, userId) saat create; orderIndex dirapikan ulang.
+    const seenU = new Set();
+    const deduped = normalized.filter((e) => {
+      if (seenU.has(e.userId)) return false;
+      seenU.add(e.userId);
+      return true;
+    });
+    deduped.forEach((e, i) => { e.orderIndex = i; });
+
+    const userIds = deduped.map((e) => e.userId);
+    const users = await prisma.user.findMany({
+      where: { id: { in: userIds }, isActive: true },
+      select: { id: true },
+    });
+    const validIds = new Set(users.map((u) => u.id));
+    const invalid = userIds.filter((id) => !validIds.has(id));
+    if (invalid.length > 0) {
+      throw new AppError(`User ID tidak valid/nonaktif: ${invalid.join(', ')}`, 400, 'VALIDATION_ERROR');
+    }
+
+    await prisma.$transaction([
+      prisma.positionRosterMonth.deleteMany({ where: { positionId, month: monthISO } }),
+      ...deduped.map((e) =>
+        prisma.positionRosterMonth.create({
+          data: {
+            positionId,
+            month: monthISO,
+            userId: e.userId,
+            orderIndex: e.orderIndex,
+            shiftNumber: e.shiftNumber,
+          },
+        }),
+      ),
+    ]);
+
+    return this.getRosterMonth(positionId, monthISO);
+  }
+
+  /**
+   * DELETE roster snapshot satu posisi + bulan ('YYYY-MM').
+   * Kembali ke perilaku lama: generate bulan itu memakai roster live.
+   */
+  async deleteRosterMonth(positionId, monthISO) {
+    if (!/^\d{4}-\d{2}$/.test(monthISO || '')) {
+      throw new AppError('Format bulan harus YYYY-MM', 400, 'VALIDATION_ERROR');
+    }
+    await this.getPosition(positionId);
+    await prisma.positionRosterMonth.deleteMany({ where: { positionId, month: monthISO } });
+    return { positionId, month: monthISO, deleted: true };
+  }
+
   // ---------- Schedule Generation ----------
 
   /**
@@ -610,7 +788,7 @@ class RotationService {
    * siapa di Shift 1/2 MINGGU INI, bukan mengira roster = penugasan tetap.
    * Memakai perhitungan yang sama dengan generateWeek.
    */
-  buildRotationPreview(position, rosters, weekStart) {
+  buildRotationPreview(position, rosters, weekStart, anchor = null) {
     const total = rosters.length;
     const { s1Count, s2Count, step } = this._shiftSplit(position, total);
     if (!total) {
@@ -625,7 +803,9 @@ class RotationService {
         shift2UserIds: [],
       };
     }
-    const startIndex = this._indexForWeek(position, weekStart, total, step);
+    const startIndex = anchor
+      ? this._indexFromAnchor(anchor, weekStart, total, step)
+      : this._indexForWeek(position, weekStart, total, step);
     const rotated = [...rosters.slice(startIndex), ...rosters.slice(0, startIndex)];
     const { shift1Members, shift2Members } = this._splitShifts(rotated, position);
     return {
@@ -643,15 +823,6 @@ class RotationService {
   async generateWeek(positionId, weekStart, options = {}) {
     const position = await this.getPosition(positionId);
 
-    const roster = position.rosters;
-    if (roster.length === 0) {
-      throw new AppError(
-        `Roster posisi "${position.name}" masih kosong. Isi roster terlebih dahulu.`,
-        400,
-        'VALIDATION_ERROR',
-      );
-    }
-
     let monday;
     if (weekStart) {
       monday = getMonday(weekStart);
@@ -664,11 +835,23 @@ class RotationService {
       }
     }
 
-    const state = position.rotationState || { currentStartIndex: 0 };
+    // Roster efektif mengikuti BULAN dari Senin yang digenerate: bulan yang
+    // punya snapshot memakai snapshot (tidak menyentuh roster live maupun
+    // RotationState), bulan tanpa snapshot tetap memakai roster live.
+    const { rosters: roster, isSnapshot, anchor } =
+      await this._resolveEffectiveRoster(positionId, monday);
+    if (roster.length === 0) {
+      throw new AppError(
+        `Roster posisi "${position.name}" masih kosong. Isi roster terlebih dahulu.`,
+        400,
+        'VALIDATION_ERROR',
+      );
+    }
+
     const totalRoster = roster.length;
     const step = this._rotationStep(position, totalRoster);
-    const anchor = this._resolveAnchor(position, monday, totalRoster, step);
-    const startIndex = this._indexFromAnchor(anchor, monday, totalRoster, step);
+    const resolvedAnchor = anchor || this._resolveAnchor(position, monday, totalRoster, step);
+    const startIndex = this._indexFromAnchor(resolvedAnchor, monday, totalRoster, step);
 
     // Cari shift lewat NAMA-nya (toleran: "Shift 1", "Shift 1 (Pagi)"), bukan
     // dengan mencocokkan nama persis — nama shift berbeda antar environment.
@@ -734,7 +917,7 @@ class RotationService {
     // Leave/cuti APPROVED, OffDayRequest APPROVED, User.offDay mingguan,
     // PublicHoliday) SEBELUM menulis jadwal — agar generate selalu menghormati
     // libur yang sudah diatur admin.
-    const offMap = await this.getOffDayUserIds(positionId, weekDates);
+    const offMap = await this.getOffDayUserIds(positionId, weekDates, allRosterIds);
     const isOffOn = (userId, dateObj) => offMap.get(userId)?.has(toISO(dateObj)) === true;
 
     const pairs = [];
@@ -940,22 +1123,28 @@ class RotationService {
     // untuk `lastGeneratedWeekStart` (dulu: index untuk minggu BERIKUTNYA).
     // `anchorWeekStart`/`anchorIndex` adalah acuan tetap sehingga index tiap
     // minggu bisa dihitung ulang dari tanggalnya (lihat _resolveAnchor).
-    await prisma.rotationState.upsert({
-      where: { positionId },
-      update: {
-        currentStartIndex: startIndex,
-        lastGeneratedWeekStart: monday,
-        anchorWeekStart: anchor.anchorWeekStart,
-        anchorIndex: anchor.anchorIndex,
-      },
-      create: {
-        positionId,
-        currentStartIndex: startIndex,
-        lastGeneratedWeekStart: monday,
-        anchorWeekStart: anchor.anchorWeekStart,
-        anchorIndex: anchor.anchorIndex,
-      },
-    });
+    //
+    // PENTING: saat generate memakai roster SNAPSHOT (bulan depan), state global
+    // TIDAK ditulis — supaya planning bulan depan tidak menggeser jadwal bulan
+    // berjalan.
+    if (!isSnapshot) {
+      await prisma.rotationState.upsert({
+        where: { positionId },
+        update: {
+          currentStartIndex: startIndex,
+          lastGeneratedWeekStart: monday,
+          anchorWeekStart: resolvedAnchor.anchorWeekStart,
+          anchorIndex: resolvedAnchor.anchorIndex,
+        },
+        create: {
+          positionId,
+          currentStartIndex: startIndex,
+          lastGeneratedWeekStart: monday,
+          anchorWeekStart: resolvedAnchor.anchorWeekStart,
+          anchorIndex: resolvedAnchor.anchorIndex,
+        },
+      });
+    }
 
     if (options.skipGetSchedule) {
       return { positionId, weekStart: mondayISO };
@@ -2117,12 +2306,15 @@ class RotationService {
    * Sources: Leave (APPROVED), OffDayRequest (APPROVED offDate), User.offDay (weekly),
    * and PublicHoliday (date).
    */
-  async getOffDayUserIds(positionId, dates) {
-    const roster = await prisma.positionRoster.findMany({
-      where: { positionId },
-      select: { userId: true },
-    });
-    const rosterUserIds = roster.map((r) => r.userId);
+  async getOffDayUserIds(positionId, dates, presetRosterUserIds = null) {
+    let rosterUserIds = presetRosterUserIds;
+    if (!rosterUserIds) {
+      const roster = await prisma.positionRoster.findMany({
+        where: { positionId },
+        select: { userId: true },
+      });
+      rosterUserIds = roster.map((r) => r.userId);
+    }
     if (rosterUserIds.length === 0 || dates.length === 0) return new Map();
 
     const dateISOs = dates.map((d) => toISO(d));
@@ -2381,7 +2573,7 @@ class RotationService {
    * sama — kalau rumusnya digandakan di dua tempat, cepat atau lambat hasilnya
    * berbeda dan admin melihat "kekurangan staff" yang tidak ada.
    */
-  async _collectWeekUnderstaffed(positionId, monday, shift1Capacity, shift2Capacity, onlyMonth = null) {
+  async _collectWeekUnderstaffed(positionId, monday, shift1Capacity, shift2Capacity, onlyMonth = null, rosterUserIds = null) {
     const weekDates = [];
     for (let i = 0; i < 7; i++) {
       const d = new Date(monday);
@@ -2391,7 +2583,7 @@ class RotationService {
 
     // Libur dari SEMUA sumber (manual, cuti, tukar libur, libur mingguan,
     // libur nasional) — sumber yang sama dengan yang dipatuhi generateWeek.
-    const offMap = await this.getOffDayUserIds(positionId, weekDates);
+    const offMap = await this.getOffDayUserIds(positionId, weekDates, rosterUserIds);
 
     // Baca jadwal yang BARU SAJA ditulis, supaya pembagian shift yang
     // dibandingkan adalah pembagian yang benar-benar tersimpan.
@@ -2473,12 +2665,14 @@ class RotationService {
 
     const monday = getMonday(weekStart);
 
-    // Kapasitas dibaca SEBELUM generateWeek supaya angka pembandingnya sama
-    // dengan yang dipakai generateMonth.
+    // Kapasitas dibaca dari roster EFEKTIF bulan minggu ini (snapshot bila
+    // ada, roster live bila belum) supaya angka pembandingnya sama dengan yang
+    // benar-benar ditulis generateWeek.
     const position = await this.getPosition(positionId);
+    const { rosters: effectiveRoster } = await this._resolveEffectiveRoster(positionId, monday);
     const { s1Count: shift1Capacity, s2Count: shift2Capacity } = this._shiftSplit(
       position,
-      position.rosters.length,
+      effectiveRoster.length,
     );
 
     await this.generateWeek(positionId, monday, { skipGetSchedule: true });
@@ -2489,6 +2683,7 @@ class RotationService {
       shift1Capacity,
       shift2Capacity,
       onlyMonth,
+      effectiveRoster.map((r) => r.userId),
     );
 
     return { weekStart: toISO(monday), understaffed };
@@ -2511,24 +2706,31 @@ class RotationService {
     const mondays = this._mondaysOverlappingMonth(year, month);
 
     const position = await this.getPosition(positionId);
-    // Penuhi-perbandingkan dengan pembagian yang BENAR-BENAR ditulis generateWeek
-    // (posisi fleksibel memakai jumlah roster, bukan kolom kapasitas).
-    const { s1Count: shift1Capacity, s2Count: shift2Capacity } = this._shiftSplit(
-      position,
-      position.rosters.length,
-    );
 
     const generatedWeeks = [];
     const understaffed = [];
 
     for (const monday of mondays) {
+      // Roster + kapasitas mengikuti BULAN dari Senin ini (snapshot bila ada),
+      // sama seperti generateWeek — sehingga week yang minggunya lintas bulan
+      // (mis. Senin 29 Des) tetap membandingkan dengan roster bulan yang benar.
+      const { rosters: effectiveRoster } = await this._resolveEffectiveRoster(positionId, monday);
+      const { s1Count: shift1Capacity, s2Count: shift2Capacity } = this._shiftSplit(
+        position,
+        effectiveRoster.length,
+      );
+
       await this.generateWeek(positionId, monday, { skipGetSchedule: true });
 
       understaffed.push(
-        ...(await this._collectWeekUnderstaffed(positionId, monday, shift1Capacity, shift2Capacity, {
-          year,
-          month,
-        })),
+        ...(await this._collectWeekUnderstaffed(
+          positionId,
+          monday,
+          shift1Capacity,
+          shift2Capacity,
+          { year, month },
+          effectiveRoster.map((r) => r.userId),
+        )),
       );
 
       generatedWeeks.push(toISO(monday));

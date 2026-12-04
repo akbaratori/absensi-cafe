@@ -18,6 +18,14 @@ const rotationService = {
   removeRosterMember: (id, userId) =>
     api.post(`/rotation/${id}/roster/remove`, { userId }),
 
+  // Roster snapshot per bulan (bulan depan, terpisah dari roster bulan berjalan)
+  getRosterMonth: (id, month) =>
+    api.get(`/rotation/${id}/roster-month`, { params: { month } }),
+  saveRosterMonth: (id, month, roster) =>
+    api.put(`/rotation/${id}/roster-month`, { month, roster }),
+  deleteRosterMonth: (id, month) =>
+    api.delete(`/rotation/${id}/roster-month`, { params: { month } }),
+
   // Jadwal
   generateWeek: (id, weekStart) =>
     api.post(`/rotation/${id}/generate-week`, { weekStart }),

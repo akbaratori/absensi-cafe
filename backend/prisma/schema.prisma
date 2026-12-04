@@ -42,6 +42,7 @@ model User {
   overtimes         Overtime[]
   approvedOvertimes Overtime[]       @relation("OvertimeApprover")
   positionRosters   PositionRoster[]
+  positionRosterMonths PositionRosterMonth[]
   kitchenJobdeskStates KitchenJobdeskState[]
   kitchenJobdeskLogs   KitchenJobdeskLog[]
 
@@ -237,8 +238,12 @@ model UserSchedule {
   isManualOverride     Boolean @default(false) @map("is_manual_override")
   temporaryDepartment  String? @map("temporary_department") // BAR, KITCHEN — override for this day only
 
+  positionId Int?     @map("position_id")
+
   user    User   @relation(fields: [userId], references: [id], onDelete: Cascade)
   shift   Shift? @relation(fields: [shiftId], references: [id])
+  position Position? @relation(fields: [positionId], references: [id], onDelete: SetNull)
+
 
   createdAt DateTime @default(now()) @map("created_at")
   updatedAt DateTime @updatedAt @map("updated_at")
@@ -246,7 +251,9 @@ model UserSchedule {
   @@unique([userId, date])
   @@index([userId])
   @@index([date])
+  @@index([positionId])
   @@map("user_schedules")
+
 }
 
 model PushSubscription {
@@ -313,10 +320,12 @@ model Position {
   updatedAt      DateTime @updatedAt @map("updated_at")
 
   rosters        PositionRoster[]
+  rosterMonths   PositionRosterMonth[]
   rotationStates RotationState[]
   weeklySchedules WeeklySchedule[]
   jobdesks       PositionJobdesk[]
   kitchenJobdeskStates KitchenJobdeskState[]
+  userSchedules  UserSchedule[]
 
   @@map("positions")
 }
@@ -356,6 +365,30 @@ model PositionRoster {
   @@unique([positionId, userId])
   @@index([userId])
   @@map("position_rosters")
+}
+
+// Snapshot roster per bulan ('YYYY-MM') untuk perencanaan bulan depan secara
+// terpisah. Saat sebuah bulan punya snapshot, generate memakai snapshot ini;
+// bulan berjalan (tanpa snapshot) tetap memakai position_rosters live.
+// Tabel bersifat aditif: menyimpan data di sini TIDAK menyentuh
+// PositionRoster, RotationState, WeeklySchedule, UserSchedule, maupun attendance.
+model PositionRosterMonth {
+  id          Int      @id @default(autoincrement())
+  positionId  Int      @map("position_id")
+  month       String   @map("month")
+  userId      Int      @map("user_id")
+  orderIndex  Int      @map("order_index")
+  shiftNumber Int      @default(1) @map("shift_number")
+  createdAt   DateTime @default(now()) @map("created_at")
+
+  position Position @relation(fields: [positionId], references: [id], onDelete: Cascade)
+  user     User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@unique([positionId, month, userId])
+  @@unique([positionId, month, orderIndex])
+  @@index([positionId, month])
+  @@index([userId])
+  @@map("position_roster_months")
 }
 
 model RotationState {
