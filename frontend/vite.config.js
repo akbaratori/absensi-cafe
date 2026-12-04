@@ -33,8 +33,12 @@ export default defineConfig({
           // Separate React ecosystem
           "react-vendor": ["react", "react-dom", "react-router-dom"],
 
-          // Separate UI libraries
-          "ui-vendor": ["lucide-react", "recharts", "react-webcam"],
+          // Separate UI libraries (dipakai hampir semua halaman)
+          "ui-vendor": ["lucide-react"],
+
+          // Grafik hanya dipakai dashboard admin; dipisah agar tidak
+          // ikut di-preload di halaman pertama karyawan.
+          "charts-vendor": ["recharts"],
 
           // Separate form & utilities
           "utils-vendor": ["axios", "date-fns", "react-hook-form", "react-hot-toast"],

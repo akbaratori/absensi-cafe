@@ -1,3 +1,4 @@
+import { Suspense } from 'react';
 import { BrowserRouter, Routes, Route, Navigate } from 'react-router-dom';
 import { Toaster } from 'react-hot-toast';
 import { AuthProvider } from './contexts/AuthContext';
@@ -8,34 +9,37 @@ import MainLayout from './components/layout/MainLayout';
 import AuthLayout from './components/layout/AuthLayout';
 import NotificationPermissionBanner from './components/NotificationPermissionBanner';
 
-// Pages
+import lazyWithRetry from './utils/lazyWithRetry';
+import { LoadingSpinner } from './components/shared/Loading';
+
+// Halaman yang paling sering dibuka karyawan dimuat langsung (tanpa jeda).
 import LoginPage from './pages/auth/LoginPage';
 import DashboardPage from './pages/employee/DashboardPage';
-
-
 import AttendancePage from './pages/employee/AttendancePage';
-import LeavePage from './pages/employee/LeavePage';
-import MySchedulePage from './pages/employee/MySchedulePage';
-import AdminDashboardPage from './pages/admin/AdminDashboardPage';
-import UsersPage from './pages/admin/UsersPage';
-import AttendanceAdminPage from './pages/admin/AttendanceAdminPage';
-import AttendanceRecapPage from './pages/admin/AttendanceRecapPage';
-import LeaveApprovalPage from './pages/admin/LeaveApprovalPage';
-import SettingsPage from './pages/admin/SettingsPage';
 
-import ShiftManagementPage from './pages/admin/ShiftManagementPage';
-import SwapApprovalPage from './pages/admin/SwapApprovalPage';
-import OffDayApprovalPage from './pages/admin/OffDayApprovalPage';
-import ScheduleManagementPage from './pages/admin/ScheduleManagementPage';
-import RotationManagementPage from './pages/admin/RotationManagementPage';
-import PayrollPage from './pages/admin/PayrollPage';
-import JobdeskClosingPage from './pages/admin/JobdeskClosingPage';
-import OvertimePage from './pages/employee/OvertimePage';
-import OvertimeApprovalPage from './pages/admin/OvertimeApprovalPage';
-import FullSchedulePage from './pages/admin/FullSchedulePage';
+// Halaman lain dimuat saat dibuka (code-splitting), agar karyawan di HP
+// tidak ikut mengunduh halaman admin.
+const LeavePage = lazyWithRetry(() => import('./pages/employee/LeavePage'));
+const MySchedulePage = lazyWithRetry(() => import('./pages/employee/MySchedulePage'));
+const OvertimePage = lazyWithRetry(() => import('./pages/employee/OvertimePage'));
+const AdminDashboardPage = lazyWithRetry(() => import('./pages/admin/AdminDashboardPage'));
+const UsersPage = lazyWithRetry(() => import('./pages/admin/UsersPage'));
+const AttendanceAdminPage = lazyWithRetry(() => import('./pages/admin/AttendanceAdminPage'));
+const AttendanceRecapPage = lazyWithRetry(() => import('./pages/admin/AttendanceRecapPage'));
+const LeaveApprovalPage = lazyWithRetry(() => import('./pages/admin/LeaveApprovalPage'));
+const SettingsPage = lazyWithRetry(() => import('./pages/admin/SettingsPage'));
+const ShiftManagementPage = lazyWithRetry(() => import('./pages/admin/ShiftManagementPage'));
+const SwapApprovalPage = lazyWithRetry(() => import('./pages/admin/SwapApprovalPage'));
+const OffDayApprovalPage = lazyWithRetry(() => import('./pages/admin/OffDayApprovalPage'));
+const ScheduleManagementPage = lazyWithRetry(() => import('./pages/admin/ScheduleManagementPage'));
+const RotationManagementPage = lazyWithRetry(() => import('./pages/admin/RotationManagementPage'));
+const PayrollPage = lazyWithRetry(() => import('./pages/admin/PayrollPage'));
+const JobdeskClosingPage = lazyWithRetry(() => import('./pages/admin/JobdeskClosingPage'));
+const OvertimeApprovalPage = lazyWithRetry(() => import('./pages/admin/OvertimeApprovalPage'));
+const FullSchedulePage = lazyWithRetry(() => import('./pages/admin/FullSchedulePage'));
 
-// Components
-
+// Spinner di area konten selama halaman lazy dimuat; sidebar/topbar tetap tampil.
+const PageFallback = () => <LoadingSpinner size="lg" className="py-24" />;
 
 // Public routes (login)
 const PublicRoute = ({ children }) => {
@@ -46,7 +50,9 @@ const PublicRoute = ({ children }) => {
 const EmployeeRoute = ({ children }) => {
   return (
     <ProtectedRoute>
-      <MainLayout>{children}</MainLayout>
+      <MainLayout>
+        <Suspense fallback={<PageFallback />}>{children}</Suspense>
+      </MainLayout>
     </ProtectedRoute>
   );
 };
@@ -55,7 +61,9 @@ const EmployeeRoute = ({ children }) => {
 const AdminRoute = ({ children }) => {
   return (
     <ProtectedRoute requireAdmin>
-      <MainLayout>{children}</MainLayout>
+      <MainLayout>
+        <Suspense fallback={<PageFallback />}>{children}</Suspense>
+      </MainLayout>
     </ProtectedRoute>
   );
 };
