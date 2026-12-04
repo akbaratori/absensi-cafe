@@ -238,12 +238,8 @@ model UserSchedule {
   isManualOverride     Boolean @default(false) @map("is_manual_override")
   temporaryDepartment  String? @map("temporary_department") // BAR, KITCHEN — override for this day only
 
-  positionId Int?     @map("position_id")
-
   user    User   @relation(fields: [userId], references: [id], onDelete: Cascade)
   shift   Shift? @relation(fields: [shiftId], references: [id])
-  position Position? @relation(fields: [positionId], references: [id], onDelete: SetNull)
-
 
   createdAt DateTime @default(now()) @map("created_at")
   updatedAt DateTime @updatedAt @map("updated_at")
@@ -251,9 +247,7 @@ model UserSchedule {
   @@unique([userId, date])
   @@index([userId])
   @@index([date])
-  @@index([positionId])
   @@map("user_schedules")
-
 }
 
 model PushSubscription {
@@ -325,7 +319,6 @@ model Position {
   weeklySchedules WeeklySchedule[]
   jobdesks       PositionJobdesk[]
   kitchenJobdeskStates KitchenJobdeskState[]
-  userSchedules  UserSchedule[]
 
   @@map("positions")
 }
