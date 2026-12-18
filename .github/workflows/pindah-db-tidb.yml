@@ -21,8 +21,13 @@ on:
       mode:
         description: "cek = periksa saja tanpa menulis; salin = bangun tabel dan salin data; perbaiki = salin ulang tabel yang beda; banding = bandingkan saja tanpa menulis"
         type: choice
-        options: [cek, salin, perbaiki, banding]
+        options: [cek, salin, perbaiki, banding, aiven-baru]
         default: cek
+      sejak:
+        description: "Untuk mode aiven-baru: waktu UTC, format YYYY-MM-DD HH:MM"
+        type: string
+        required: false
+        default: ""
       konfirmasi:
         description: "Untuk target produksi + mode salin atau perbaiki, ketik PINDAH"
         type: string
@@ -71,6 +76,7 @@ jobs:
       - name: Jalankan (${{ inputs.mode }} ke ${{ inputs.target }})
         env:
           MODE: ${{ inputs.mode }}
+          SEJAK: ${{ inputs.sejak }}
           TARGET_KIND: ${{ inputs.target }}
           SRC_CNF: ${{ runner.temp }}/src.cnf
           DST_CNF: ${{ runner.temp }}/dst.cnf

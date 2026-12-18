@@ -9,6 +9,7 @@
 #   4. Bandingkan jumlah baris dan checksum tiap tabel sumber vs target.
 #
 # Mode "cek" hanya menjalankan langkah 1 dan tidak menulis apa pun ke mana pun.
+# Mode "aiven-baru" hanya membaca Aiven dan menghitung baris yang dibuat/diubah sejak SEJAK (UTC).
 # Mode "banding" hanya membandingkan sumber dan target tanpa menulis apa pun.
 # Mode "perbaiki" dipakai kalau verifikasi salin gagal karena ada tabel yang berubah di sumber
 # selama penyalinan (misalnya ada yang login). Ia menunjukkan baris dan kolom mana yang beda
@@ -39,7 +40,34 @@ gagal() { echo "::error::$*"; echo "GAGAL: $*" >&2; exit 1; }
 judul() { echo; echo "=== $* ==="; }
 
 judul "Mode: $MODE"
-case "$MODE" in cek|salin|perbaiki|banding) ;; *) gagal "MODE harus cek, salin, perbaiki atau banding" ;; esac
+case "$MODE" in cek|salin|perbaiki|banding|aiven-baru) ;; *) gagal "MODE harus cek, salin, perbaiki, banding atau aiven-baru" ;; esac
+
+if [[ "$MODE" == "aiven-baru" ]]; then
+  # Hanya membaca Aiven: hitung baris yang dibuat atau diubah sejak waktu SEJAK (UTC).
+  # Dipakai setelah pindah untuk melihat apakah ada data yang masuk ke Aiven setelah disalin.
+  [[ "${SEJAK:-}" =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}\ [0-9]{2}:[0-9]{2}(:[0-9]{2})?$ ]] || gagal "Isi SEJAK dengan format YYYY-MM-DD HH:MM (UTC)."
+  judul "Baris di Aiven yang dibuat atau diubah sejak $SEJAK UTC"
+  msrc -e "SELECT 1" >/dev/null || gagal "Tidak bisa konek ke database sumber (Aiven)."
+  mapfile -t T_ALL < <(msrc -e "SELECT table_name FROM information_schema.tables WHERE table_schema = DATABASE() AND table_type = 'BASE TABLE' AND table_name <> '_prisma_migrations' ORDER BY table_name")
+  TOTAL_BARU=0
+  for t in "${T_ALL[@]}"; do
+    mapfile -t tcols < <(msrc -e "SELECT column_name FROM information_schema.columns WHERE table_schema = DATABASE() AND table_name = '$t' AND data_type IN ('datetime','timestamp') ORDER BY column_name")
+    if [[ ${#tcols[@]} == 0 ]]; then printf '%-32s %8s baris  (tanpa kolom waktu)\n' "$t" "$(msrc -e "SELECT COUNT(*) FROM \`$t\`")"; continue; fi
+    cond=""
+    for c in "${tcols[@]}"; do cond+="${cond:+ OR }\`$c\` >= '$SEJAK'"; done
+    read -r n baru <<<"$(msrc -e "SELECT COUNT(*), COALESCE(SUM($cond), 0) FROM \`$t\`")"
+    TOTAL_BARU=$((TOTAL_BARU + baru))
+    printf '%-32s %8s baris  %4s baru/berubah\n' "$t" "$n" "$baru"
+    if [[ "$baru" != "0" ]]; then
+      for c in "${tcols[@]}"; do
+        k="$(msrc -e "SELECT COUNT(*) FROM \`$t\` WHERE \`$c\` >= '$SEJAK'")"
+        [[ "$k" == "0" ]] || echo "    kolom $c: $k baris"
+      done
+    fi
+  done
+  judul "Selesai: $TOTAL_BARU baris baru/berubah di Aiven sejak $SEJAK UTC (tidak ada yang ditulis)"
+  exit 0
+fi
 
 if [[ "$(cat "$SRC_CNF.host")" == "$(cat "$DST_CNF.host")" ]]; then
   gagal "Sumber dan target menunjuk server yang sama. Periksa lagi secret-nya."
