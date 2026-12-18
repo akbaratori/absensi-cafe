@@ -1,5 +1,34 @@
 import api from './api';
 
+// Kecilkan foto sebelum diupload: sisi terpanjang maks 1024px, JPEG kualitas 0.75.
+// Satu baris absensi menyimpan foto masuk + pulang (base64), dan TiDB membatasi
+// satu baris 6 MiB secara default, jadi foto dijaga tetap kecil (biasanya < 200KB).
+const MAX_PHOTO_SIDE = 1024;
+const PHOTO_QUALITY = 0.75;
+
+const compressPhoto = async (dataUrl) => {
+  try {
+    const img = await new Promise((resolve, reject) => {
+      const image = new Image();
+      image.onload = () => resolve(image);
+      image.onerror = reject;
+      image.src = dataUrl;
+    });
+    const scale = Math.min(1, MAX_PHOTO_SIDE / Math.max(img.width, img.height));
+    const canvas = document.createElement('canvas');
+    canvas.width = Math.round(img.width * scale);
+    canvas.height = Math.round(img.height * scale);
+    canvas.getContext('2d').drawImage(img, 0, 0, canvas.width, canvas.height);
+    const blob = await new Promise((resolve) => canvas.toBlob(resolve, 'image/jpeg', PHOTO_QUALITY));
+    if (blob) return blob;
+  } catch (e) {
+    console.warn('Kompres foto gagal, kirim foto asli:', e);
+  }
+  const res = await fetch(dataUrl);
+  return res.blob();
+};
+
+
 // Helper to create FormData
 const createAttendanceFormData = (location, notes, photo) => {
   const formData = new FormData();
@@ -25,8 +54,7 @@ export const clockIn = async (location, notes, photo) => {
   // If photo is base64 string (from react-webcam), convert to blob
   let photoBlob = photo;
   if (typeof photo === 'string' && photo.startsWith('data:image')) {
-    const res = await fetch(photo);
-    photoBlob = await res.blob();
+    photoBlob = await compressPhoto(photo);
   }
 
   const formData = createAttendanceFormData(location, notes, photoBlob);
@@ -44,8 +72,7 @@ export const clockOut = async (location, photo) => {
   // If photo is base64 string (from react-webcam), convert to blob
   let photoBlob = photo;
   if (typeof photo === 'string' && photo.startsWith('data:image')) {
-    const res = await fetch(photo);
-    photoBlob = await res.blob();
+    photoBlob = await compressPhoto(photo);
   }
 
   const formData = createAttendanceFormData(location, null, photoBlob);

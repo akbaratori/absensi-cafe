@@ -35,4 +35,16 @@ const upload = multer({
     },
 });
 
+// Foto absensi: maks 2MB. Foto sudah dikompres di browser, dan foto masuk + pulang
+// disimpan base64 di satu baris absensi, jadi batas ini menjaga baris tetap di bawah
+// batas 6 MiB per baris di TiDB.
+const attendancePhotoUpload = multer({
+    storage: storage,
+    fileFilter: fileFilter,
+    limits: {
+        fileSize: 2 * 1024 * 1024,
+    },
+});
+
 module.exports = upload;
+module.exports.attendancePhoto = attendancePhotoUpload;
