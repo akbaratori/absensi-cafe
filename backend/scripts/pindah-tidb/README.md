@@ -61,7 +61,11 @@ kredensial dan tidak mengunggah file dump.
 
 ## C. Hari pindah (saat kafe tutup)
 
-Pilih jam kafe tutup, **setelah** cron laporan harian 23:55 WITA. Siapkan sekitar 30 menit.
+**Waktu: mulai pukul 00.05 WITA**, sekitar 30 menit. Alasannya: kafe tutup 23.00,
+absen pulang paling cepat 20.00 sehingga semua absen pulang sudah masuk sebelum tengah
+malam, dan cron laporan harian 23.55 WITA sudah selesai jalan di Aiven. Pilih malam
+sebelum hari yang tidak terlalu sibuk, supaya ada waktu cek dan (kalau perlu) balik ke
+Aiven sebelum kafe buka.
 
 12. Kabari staf: jangan buka aplikasi absensi sampai diberi tahu.
 13. Actions → Run workflow: target `produksi`, mode `cek`. Harus hijau.
