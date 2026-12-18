@@ -9,6 +9,7 @@
 #   4. Bandingkan jumlah baris dan checksum tiap tabel sumber vs target.
 #
 # Mode "cek" hanya menjalankan langkah 1 dan tidak menulis apa pun ke mana pun.
+# Mode "banding" hanya membandingkan sumber dan target tanpa menulis apa pun.
 # Mode "perbaiki" dipakai kalau verifikasi salin gagal karena ada tabel yang berubah di sumber
 # selama penyalinan (misalnya ada yang login). Ia menunjukkan baris dan kolom mana yang beda
 # (hanya id dan nama kolom, bukan isinya), menyalin ulang tabel itu saja, lalu memverifikasi lagi.
@@ -38,7 +39,7 @@ gagal() { echo "::error::$*"; echo "GAGAL: $*" >&2; exit 1; }
 judul() { echo; echo "=== $* ==="; }
 
 judul "Mode: $MODE"
-if [[ "$MODE" != "cek" && "$MODE" != "salin" && "$MODE" != "perbaiki" ]]; then gagal "MODE harus cek, salin atau perbaiki"; fi
+case "$MODE" in cek|salin|perbaiki|banding) ;; *) gagal "MODE harus cek, salin, perbaiki atau banding" ;; esac
 
 if [[ "$(cat "$SRC_CNF.host")" == "$(cat "$DST_CNF.host")" ]]; then
   gagal "Sumber dan target menunjuk server yang sama. Periksa lagi secret-nya."
@@ -138,6 +139,18 @@ salin_tabel() {
 mapfile -t TABLES < <(msrc -e "SELECT table_name FROM information_schema.tables WHERE table_schema = DATABASE() AND table_type = 'BASE TABLE' AND table_name <> '_prisma_migrations' ORDER BY table_name")
 [[ ${#TABLES[@]} -gt 0 ]] || gagal "Tidak ada tabel di sumber."
 echo "Tabel yang akan disalin: ${#TABLES[@]}"
+
+if [[ "$MODE" == "banding" ]]; then
+  # Hanya membaca kedua database dan menunjukkan bedanya. Tidak menulis apa pun.
+  judul "Bandingkan sumber vs target (hanya baca)"
+  verifikasi
+  if [[ ${#BEDA[@]} -gt 0 ]]; then
+    judul "Rincian yang beda (id dan nama kolom saja)"
+    for t in "${BEDA[@]}"; do rincian_beda "$t"; done
+  fi
+  judul "Selesai (mode banding, tidak ada yang ditulis)"
+  exit 0
+fi
 
 if [[ "$MODE" == "perbaiki" ]]; then
   judul "Bandingkan sumber vs target"
