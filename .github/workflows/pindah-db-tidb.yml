@@ -19,12 +19,12 @@ on:
         options: [preview, produksi]
         default: preview
       mode:
-        description: "cek = periksa saja tanpa menulis; salin = bangun tabel dan salin data"
+        description: "cek = periksa saja tanpa menulis; salin = bangun tabel dan salin data; perbaiki = salin ulang tabel yang beda"
         type: choice
-        options: [cek, salin]
+        options: [cek, salin, perbaiki]
         default: cek
       konfirmasi:
-        description: "Untuk target produksi + mode salin, ketik PINDAH"
+        description: "Untuk target produksi + mode salin atau perbaiki, ketik PINDAH"
         type: string
         required: false
         default: ""
@@ -42,9 +42,9 @@ jobs:
     timeout-minutes: 30
     steps:
       - name: Cek konfirmasi
-        if: inputs.target == 'produksi' && inputs.mode == 'salin' && inputs.konfirmasi != 'PINDAH'
+        if: inputs.target == 'produksi' && inputs.mode != 'cek' && inputs.konfirmasi != 'PINDAH'
         run: |
-          echo "::error::Untuk menyalin ke produksi, isi kolom konfirmasi dengan PINDAH."
+          echo "::error::Untuk menulis ke produksi, isi kolom konfirmasi dengan PINDAH."
           exit 1
 
       - uses: actions/checkout@v4

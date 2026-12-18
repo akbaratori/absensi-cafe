@@ -9,11 +9,14 @@
 #   4. Bandingkan jumlah baris dan checksum tiap tabel sumber vs target.
 #
 # Mode "cek" hanya menjalankan langkah 1 dan tidak menulis apa pun ke mana pun.
+# Mode "perbaiki" dipakai kalau verifikasi salin gagal karena ada tabel yang berubah di sumber
+# selama penyalinan (misalnya ada yang login). Ia menunjukkan baris dan kolom mana yang beda
+# (hanya id dan nama kolom, bukan isinya), menyalin ulang tabel itu saja, lalu memverifikasi lagi.
 # Sumber (Aiven) hanya dibaca, di semua mode.
 #
 # Variabel yang dibutuhkan:
 #   SRC_CNF, DST_CNF   file opsi mysql dari buat-cnf.js (beserta file .db dan .host di sebelahnya)
-#   MODE               cek | salin
+#   MODE               cek | salin | perbaiki
 #   DST_URL            DATABASE_URL target untuk prisma (hanya mode salin)
 #   SCHEMA             path schema.prisma
 #   MIGRATIONS_DIR     path folder prisma/migrations
@@ -35,7 +38,7 @@ gagal() { echo "::error::$*"; echo "GAGAL: $*" >&2; exit 1; }
 judul() { echo; echo "=== $* ==="; }
 
 judul "Mode: $MODE"
-if [[ "$MODE" != "cek" && "$MODE" != "salin" ]]; then gagal "MODE harus cek atau salin"; fi
+if [[ "$MODE" != "cek" && "$MODE" != "salin" && "$MODE" != "perbaiki" ]]; then gagal "MODE harus cek, salin atau perbaiki"; fi
 
 if [[ "$(cat "$SRC_CNF.host")" == "$(cat "$DST_CNF.host")" ]]; then
   gagal "Sumber dan target menunjuk server yang sama. Periksa lagi secret-nya."
@@ -59,9 +62,101 @@ if [[ "$(echo "$SRC_MIG" | sort -u)" != "$REPO_MIG" ]]; then
 fi
 echo "Cocok: $(echo "$REPO_MIG" | wc -l) migration."
 
+# Ekspresi kolom untuk checksum (float/double dilewati karena pembulatan bisa beda antar server).
+cols_expr() {
+  msrc -e "SELECT GROUP_CONCAT(CONCAT('\`', column_name, '\`') ORDER BY column_name SEPARATOR ',') FROM information_schema.columns WHERE table_schema = DATABASE() AND table_name = '$1' AND data_type NOT IN ('float','double')"
+}
+
+# Bandingkan jumlah baris dan checksum semua tabel. Tabel yang beda masuk ke array BEDA.
+verifikasi() {
+  BEDA=()
+  printf '%-32s %10s %10s  %s\n' "tabel" "aiven" "tidb" "hasil"
+  for t in "${TABLES[@]}"; do
+    local cols q n_src c_src n_dst c_dst hasil
+    cols="$(cols_expr "$t")"
+    q="SELECT CONCAT(COUNT(*), ' ', COALESCE(SUM(CRC32(CONCAT_WS('|', $cols))), 0)) FROM \`$t\`"
+    read -r n_src c_src <<<"$(msrc -e "$q")"
+    read -r n_dst c_dst <<<"$(mdst "$DST_DB" -e "$q")"
+    hasil="cocok"
+    if [[ "$n_src" != "$n_dst" ]]; then hasil="JUMLAH BEDA"; BEDA+=("$t")
+    elif [[ "$c_src" != "$c_dst" ]]; then hasil="ISI BEDA"; BEDA+=("$t"); fi
+    printf '%-32s %10s %10s  %s\n' "$t" "$n_src" "$n_dst" "$hasil"
+  done
+}
+
+# Tunjukkan baris (id) dan nama kolom yang beda di satu tabel. Tidak mencetak isi data.
+rincian_beda() {
+  local t="$1"
+  if ! msrc -e "SHOW COLUMNS FROM \`$t\` LIKE 'id'" | grep -q .; then
+    echo "  $t: tidak punya kolom id, rincian dilewati."
+    return 0
+  fi
+  local cols q
+  cols="$(cols_expr "$t")"
+  q="SELECT id, CRC32(CONCAT_WS('|', $cols)) FROM \`$t\` ORDER BY id"
+  local src_rows dst_rows ids
+  src_rows="$(msrc -e "$q")"
+  dst_rows="$(mdst "$DST_DB" -e "$q")"
+  ids="$( { diff <(echo "$src_rows") <(echo "$dst_rows") || true; } | { grep -E "^[<>] " || true; } | awk "{print \$2}" | sort -un | head -20)"
+  if [[ -z "$ids" ]]; then echo "  $t: tidak ada baris yang beda per id."; return 0; fi
+  local colnames
+  mapfile -t colnames < <(msrc -e "SELECT column_name FROM information_schema.columns WHERE table_schema = DATABASE() AND table_name = '$t' AND data_type NOT IN ('float','double') ORDER BY column_name")
+  local per_col=""
+  for c in "${colnames[@]}"; do
+    per_col+="${per_col:+,}CRC32(COALESCE(CAST(\`$c\` AS CHAR), '<null>'))"
+  done
+  for id in $ids; do
+    local a b ada_src ada_dst
+    a="$(msrc -e "SELECT CONCAT_WS(' ', $per_col) FROM \`$t\` WHERE id = $id")"
+    b="$(mdst "$DST_DB" -e "SELECT CONCAT_WS(' ', $per_col) FROM \`$t\` WHERE id = $id")"
+    if [[ -z "$a" ]]; then echo "  $t id $id: hanya ada di TiDB"; continue; fi
+    if [[ -z "$b" ]]; then echo "  $t id $id: hanya ada di Aiven"; continue; fi
+    read -r -a aa <<<"$a"; read -r -a bb <<<"$b"
+    local beda_kolom=()
+    for i in "${!colnames[@]}"; do
+      [[ "${aa[$i]}" == "${bb[$i]}" ]] || beda_kolom+=("${colnames[$i]}")
+    done
+    echo "  $t id $id: beda di kolom ${beda_kolom[*]}"
+  done
+}
+
+# Salin ulang isi satu tabel: kosongkan di target, lalu salin dari sumber.
+salin_tabel() {
+  {
+    echo "SET FOREIGN_KEY_CHECKS=0;"
+    for t in "$@"; do echo "DELETE FROM \`$t\`;"; done
+    mysqldump --defaults-extra-file="$SRC_CNF" \
+      --default-character-set=utf8mb4 \
+      --single-transaction --no-create-info --skip-triggers --complete-insert \
+      --no-tablespaces --set-gtid-purged=OFF --column-statistics=0 \
+      --compact --net-buffer-length=1048576 --max-allowed-packet=64M \
+      "$SRC_DB" "$@"
+    echo "SET FOREIGN_KEY_CHECKS=1;"
+  } | mysql --defaults-extra-file="$DST_CNF" --default-character-set=utf8mb4 --max-allowed-packet=64M "$DST_DB"
+}
+
 mapfile -t TABLES < <(msrc -e "SELECT table_name FROM information_schema.tables WHERE table_schema = DATABASE() AND table_type = 'BASE TABLE' AND table_name <> '_prisma_migrations' ORDER BY table_name")
 [[ ${#TABLES[@]} -gt 0 ]] || gagal "Tidak ada tabel di sumber."
 echo "Tabel yang akan disalin: ${#TABLES[@]}"
+
+if [[ "$MODE" == "perbaiki" ]]; then
+  judul "Bandingkan sumber vs target"
+  verifikasi
+  if [[ ${#BEDA[@]} == 0 ]]; then
+    judul "Selesai: semua tabel sudah cocok, tidak ada yang perlu diperbaiki"
+    exit 0
+  fi
+  judul "Rincian yang beda (id dan nama kolom saja)"
+  for t in "${BEDA[@]}"; do rincian_beda "$t"; done
+  judul "Salin ulang tabel: ${BEDA[*]}"
+  salin_tabel "${BEDA[@]}"
+  echo "Tabel disalin ulang."
+  judul "Verifikasi ulang semua tabel"
+  verifikasi
+  [[ ${#BEDA[@]} == 0 ]] || gagal "Masih ada tabel yang tidak sama: ${BEDA[*]}. Jangan ganti DATABASE_URL produksi."
+  judul "Selesai: semua tabel cocok"
+  exit 0
+fi
 
 # Ekspresi panjang total satu baris per tabel (jumlah panjang semua kolom).
 row_len_expr() {
@@ -138,19 +233,12 @@ judul "Salin data"
 echo "Data tersalin."
 
 judul "Verifikasi jumlah baris dan checksum"
-SELISIH=0
-printf '%-32s %10s %10s  %s\n' "tabel" "aiven" "tidb" "hasil"
-for t in "${TABLES[@]}"; do
-  cols="$(msrc -e "SELECT GROUP_CONCAT(CONCAT('\`', column_name, '\`') ORDER BY column_name SEPARATOR ',') FROM information_schema.columns WHERE table_schema = DATABASE() AND table_name = '$t' AND data_type NOT IN ('float','double')")"
-  q="SELECT CONCAT(COUNT(*), ' ', COALESCE(SUM(CRC32(CONCAT_WS('|', $cols))), 0)) FROM \`$t\`"
-  read -r n_src c_src <<<"$(msrc -e "$q")"
-  read -r n_dst c_dst <<<"$(mdst "$DST_DB" -e "$q")"
-  hasil="cocok"
-  if [[ "$n_src" != "$n_dst" ]]; then hasil="JUMLAH BEDA"; SELISIH=1
-  elif [[ "$c_src" != "$c_dst" ]]; then hasil="ISI BEDA"; SELISIH=1; fi
-  printf '%-32s %10s %10s  %s\n' "$t" "$n_src" "$n_dst" "$hasil"
-done
-[[ $SELISIH == 0 ]] || gagal "Ada tabel yang tidak sama. Jangan ganti DATABASE_URL produksi."
+verifikasi
+if [[ ${#BEDA[@]} -gt 0 ]]; then
+  judul "Rincian yang beda (id dan nama kolom saja)"
+  for t in "${BEDA[@]}"; do rincian_beda "$t"; done
+  gagal "Ada tabel yang tidak sama: ${BEDA[*]}. Jangan ganti DATABASE_URL produksi. Jalankan mode perbaiki."
+fi
 
 if [[ "${TARGET_KIND:-}" == "preview" ]]; then
   judul "Amankan salinan preview"
