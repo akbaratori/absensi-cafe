@@ -1,0 +1,85 @@
+# Salin data absensi dari Aiven ke TiDB. Hanya jalan kalau dipicu manual dari tab Actions.
+# Sumber (Aiven) hanya dibaca. Lihat backend/scripts/pindah-tidb/README.md untuk langkahnya.
+#
+# Secret yang dibutuhkan (Settings > Secrets and variables > Actions):
+#   AIVEN_DATABASE_URL         DATABASE_URL produksi yang sekarang (Aiven)
+#   TIDB_PREVIEW_DATABASE_URL  DATABASE_URL cluster TiDB preview (untuk latihan)
+#   TIDB_PROD_DATABASE_URL     DATABASE_URL cluster TiDB produksi yang baru
+#
+# Repo ini publik, jadi log Actions bisa dilihat orang lain: skrip tidak pernah mencetak
+# isi data atau kredensial, dan tidak mengunggah file dump apa pun.
+name: Pindah database ke TiDB
+
+on:
+  workflow_dispatch:
+    inputs:
+      target:
+        description: "Ke mana data disalin"
+        type: choice
+        options: [preview, produksi]
+        default: preview
+      mode:
+        description: "cek = periksa saja tanpa menulis; salin = bangun tabel dan salin data"
+        type: choice
+        options: [cek, salin]
+        default: cek
+      konfirmasi:
+        description: "Untuk target produksi + mode salin, ketik PINDAH"
+        type: string
+        required: false
+        default: ""
+
+permissions:
+  contents: read
+
+concurrency:
+  group: pindah-db-tidb
+  cancel-in-progress: false
+
+jobs:
+  pindah:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - name: Cek konfirmasi
+        if: inputs.target == 'produksi' && inputs.mode == 'salin' && inputs.konfirmasi != 'PINDAH'
+        run: |
+          echo "::error::Untuk menyalin ke produksi, isi kolom konfirmasi dengan PINDAH."
+          exit 1
+
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+
+      - name: Pastikan mysql client ada
+        run: |
+          if ! command -v mysqldump >/dev/null; then
+            sudo apt-get update -qq && sudo apt-get install -y -qq mysql-client
+          fi
+          mysqldump --version
+
+      - name: Siapkan koneksi
+        env:
+          AIVEN_DATABASE_URL: ${{ secrets.AIVEN_DATABASE_URL }}
+          TARGET_URL: ${{ inputs.target == 'produksi' && secrets.TIDB_PROD_DATABASE_URL || secrets.TIDB_PREVIEW_DATABASE_URL }}
+        run: |
+          node backend/scripts/pindah-tidb/buat-cnf.js AIVEN_DATABASE_URL "$RUNNER_TEMP/src.cnf" VERIFY_CA "$GITHUB_WORKSPACE/backend/prisma/ca.pem"
+          node backend/scripts/pindah-tidb/buat-cnf.js TARGET_URL "$RUNNER_TEMP/dst.cnf" VERIFY_IDENTITY /etc/ssl/certs/ca-certificates.crt
+
+      - name: Jalankan (${{ inputs.mode }} ke ${{ inputs.target }})
+        env:
+          MODE: ${{ inputs.mode }}
+          TARGET_KIND: ${{ inputs.target }}
+          SRC_CNF: ${{ runner.temp }}/src.cnf
+          DST_CNF: ${{ runner.temp }}/dst.cnf
+          DST_URL: ${{ inputs.target == 'produksi' && secrets.TIDB_PROD_DATABASE_URL || secrets.TIDB_PREVIEW_DATABASE_URL }}
+          SCHEMA: backend/prisma/schema.prisma
+          MIGRATIONS_DIR: backend/prisma/migrations
+        shell: bash
+        run: bash backend/scripts/pindah-tidb/pindah.sh
+
+      - name: Hapus file koneksi
+        if: always()
+        run: rm -f "$RUNNER_TEMP"/src.cnf* "$RUNNER_TEMP"/dst.cnf*

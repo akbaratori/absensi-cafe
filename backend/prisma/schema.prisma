@@ -82,7 +82,7 @@ model Attendance {
   clockOutIp       String?   @map("clock_out_ip")
   status           String    @default("PRESENT")
   lateMinutes      Int       @default(0) @map("late_minutes")
-  notes            String?
+  notes            String?   @db.Text
   // Sumber record: SELF = pegawai absen sendiri, ADMIN = dicatat admin.
   // Dipakai dashboard pegawai untuk menampilkan "sudah diabsenkan oleh admin"
   // dan untuk berhenti menawarkan tombol absen masuk (kolom date unik per

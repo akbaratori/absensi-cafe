@@ -93,8 +93,8 @@ router.post('/cron/daily-report', optionalAuth, ah(async (req, res) => {
 
 module.exports = router;
 
-router.post('/clock-in', authenticate, authorize('EMPLOYEE', 'ADMIN'), attendanceActionLimiter, upload.single('photo'), validate(clockInSchema), attendanceController.clockIn);
-router.post('/clock-out', authenticate, authorize('EMPLOYEE', 'ADMIN'), attendanceActionLimiter, upload.single('photo'), validate(clockOutSchema), attendanceController.clockOut);
+router.post('/clock-in', authenticate, authorize('EMPLOYEE', 'ADMIN'), attendanceActionLimiter, upload.attendancePhoto.single('photo'), validate(clockInSchema), attendanceController.clockIn);
+router.post('/clock-out', authenticate, authorize('EMPLOYEE', 'ADMIN'), attendanceActionLimiter, upload.attendancePhoto.single('photo'), validate(clockOutSchema), attendanceController.clockOut);
 router.get('/today', authenticate, authorize('EMPLOYEE', 'ADMIN'), attendanceController.getToday);
 router.get('/history', authenticate, authorize('EMPLOYEE', 'ADMIN'), validateQuery(attendanceHistorySchema), attendanceController.getHistory);
 router.get('/monthly-summary', authenticate, authorize('EMPLOYEE', 'ADMIN'), attendanceController.getMonthlySummary);
