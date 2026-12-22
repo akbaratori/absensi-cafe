@@ -120,7 +120,7 @@ model AuditLog {
   action     String
   entityType String   @map("entity_type")
   entityId   String   @map("entity_id")
-  details    String?
+  details    String?  @db.Text
   createdAt  DateTime @default(now()) @map("created_at")
 
   @@index([userId])

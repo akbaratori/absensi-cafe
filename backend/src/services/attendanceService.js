@@ -759,8 +759,8 @@ class AttendanceService {
 
     // Audit trail: log admin edit. Jam pulang lama ikut tercatat di `before`,
     // jadi pembatalan jam pulang tetap bisa ditelusuri.
-    // Pindah tanggal dicatat sebagai teks ringkas: kolom `details` hanya
-    // VARCHAR(191), sedangkan JSON before/after dengan tanggal melebihi itu.
+    // Pindah tanggal dicatat sebagai teks ringkas supaya mudah dibaca
+    // di riwayat: tanggal, jam, dan status lama → baru.
     const witaTime = (d) => (d ? toWITA(d).toISOString().slice(0, 16).replace('T', ' ') : '-');
     await auditService.logAttendanceUpdate(adminId, id, moved ? [
       `Pindah tanggal ${previousDate} → ${targetDate}`,

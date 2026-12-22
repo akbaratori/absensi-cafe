@@ -42,7 +42,6 @@ describe('updateAdmin — pindah tanggal absensi', () => {
     const log = audit.logAttendanceUpdate.mock.calls[0][2];
     expect(log).toBe('Pindah tanggal 2026-12-02 → 2026-12-03 | masuk 2026-12-02 10:55 → 2026-12-03 10:55'
       + ' | pulang 2026-12-02 22:30 → 2026-12-03 22:30 | status PRESENT → PRESENT');
-    expect(log.length).toBeLessThanOrEqual(191); // audit_logs.details = VARCHAR(191)
   });
 
   it('menghitung telat terhadap shift di tanggal baru', async () => {
