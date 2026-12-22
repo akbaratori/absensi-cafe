@@ -1,3 +1,4 @@
+const { Prisma } = require('@prisma/client');
 const prisma = require('../utils/database');
 const { AppError } = require('../utils/AppError');
 const { loadShiftMapByNumber } = require('../utils/shiftResolver');
@@ -225,8 +226,9 @@ class EmployeeReplacementService {
       start, end, range, oldUser, newUser, inverse,
       positions: [...positions.values()],
       days, weekly, warnings,
-      touchedDates: [...new Set([...dayKeys, ...manualOffSet, ...logs.map((l) => toISO(l.date))])].map(toDate),
+      touchedDates: [...new Set([...dayKeys, ...manualOffSet, ...logs.map((l) => toISO(l.date))])],
       backupDates: [...backupDates].map(toDate),
+      isBackupForOthers: backups.some((b) => b.absentUserId !== oldUserId),
     };
   }
 
@@ -252,119 +254,103 @@ class EmployeeReplacementService {
   async apply(input) {
     const plan = await this._plan(input);
     const { oldUserId, newUserId, startDate, endDate, permanent, deactivateOld } = plan.input;
-    const { range, start, end, oldUser, newUser, inverse, weekly, touchedDates } = plan;
+    const { start, end, oldUser, newUser, inverse, weekly, touchedDates } = plan;
     const positionIds = plan.positions.map((p) => p.id);
 
-    // Operasi massal, bukan per tanggal: DB remote ±100 ms per query dan
-    // function Vercel dibatasi 60 detik.
+    // SQL langsung, satu perintah per langkah: `updateMany`/`upsert` Prisma
+    // memecah tiap operasi jadi beberapa bolak-balik (total ±60). Di produksi
+    // satu bolak-balik bisa ratusan ms, sehingga transaksinya kehabisan waktu.
+    const now = new Date();
+    const ids = Prisma.join(positionIds);
+    const inRange = end ? Prisma.sql`\`date\` BETWEEN ${start} AND ${end}` : Prisma.sql`\`date\` >= ${start}`;
+    const isWhole = (w) => inverse.length > 0
+      || (covers({ startDate, endDate }, toISO(w.weekStart))
+        && covers({ startDate, endDate }, toISO(addDays(w.weekStart, 6))));
+    const whole = weekly.filter(isWhole);
+    const partial = weekly.filter((w) => !isWhole(w));
+
     await prisma.$transaction(async (tx) => {
+      const run = (sql) => tx.$executeRaw(sql);
+
       if (inverse.length) {
-        await tx.employeeReplacement.deleteMany({ where: { id: { in: inverse.map((r) => r.id) } } });
+        await run(Prisma.sql`DELETE FROM employee_replacements WHERE id IN (${Prisma.join(inverse.map((r) => r.id))})`);
       } else {
         await tx.employeeReplacement.createMany({
           data: positionIds.map((positionId) => ({ positionId, oldUserId, newUserId, startDate: start, endDate: end })),
         });
       }
 
-      // 1. Jadwal harian, hari libur, dan log jobdesk.
-      const clash = { userId: newUserId, date: { in: touchedDates } };
-      const move = { where: { userId: oldUserId, date: range }, data: { userId: newUserId } };
-      await tx.userSchedule.deleteMany({ where: clash });
-      await tx.userSchedule.updateMany(move);
-      await tx.manualOffDay.deleteMany({ where: clash });
-      await tx.manualOffDay.updateMany(move);
-      await tx.kitchenJobdeskLog.deleteMany({ where: clash });
-      await tx.kitchenJobdeskLog.updateMany(move);
+      // 1. Jadwal harian, hari libur, dan log jobdesk. DATE() dipakai supaya
+      //    baris lama yang jamnya bukan tengah malam UTC tetap dikenali bentrok.
+      if (touchedDates.length) {
+        const clash = Prisma.sql`user_id = ${newUserId} AND DATE(\`date\`) IN (${Prisma.join(touchedDates)})`;
+        await run(Prisma.sql`DELETE FROM user_schedules WHERE ${clash}`);
+        await run(Prisma.sql`UPDATE user_schedules SET user_id = ${newUserId}, updated_at = ${now} WHERE user_id = ${oldUserId} AND ${inRange}`);
+        await run(Prisma.sql`DELETE FROM manual_off_days WHERE ${clash}`);
+        await run(Prisma.sql`UPDATE manual_off_days SET user_id = ${newUserId} WHERE user_id = ${oldUserId} AND ${inRange}`);
+        await run(Prisma.sql`DELETE FROM kitchen_jobdesk_logs WHERE ${clash}`);
+        await run(Prisma.sql`UPDATE kitchen_jobdesk_logs SET user_id = ${newUserId} WHERE user_id = ${oldUserId} AND ${inRange}`);
+      }
 
       const leaveByShift = new Map();
       plan.days.filter((d) => d.fromLeave).forEach((d) => {
-        leaveByShift.set(d.shiftId, [...(leaveByShift.get(d.shiftId) || []), toDate(d.date)]);
+        leaveByShift.set(d.shiftId, [...(leaveByShift.get(d.shiftId) || []), d.date]);
       });
       for (const [shiftId, dates] of leaveByShift) {
-        await tx.userSchedule.updateMany({
-          where: { userId: newUserId, date: { in: dates } },
-          data: { shiftId, isOffDay: false, kitchenStation: null, isManualOverride: false },
-        });
+        await run(Prisma.sql`UPDATE user_schedules
+          SET shift_id = ${shiftId}, is_off_day = false, kitchen_station = NULL, is_manual_override = false
+          WHERE user_id = ${newUserId} AND DATE(\`date\`) IN (${Prisma.join(dates)})`);
       }
 
       // 2. Jadwal mingguan: minggu penuh dipindah; di minggu pergantian keduanya
       //    punya baris (dipotong per tanggal oleh inactiveDatesInWeek).
       if (weekly.length) {
-        await tx.weeklySchedule.deleteMany({
-          where: {
+        await run(Prisma.sql`DELETE FROM weekly_schedules WHERE user_id = ${newUserId} AND (${Prisma.join(
+          weekly.map((w) => Prisma.sql`(position_id = ${w.positionId} AND week_start = ${w.weekStart})`), ' OR ')})`);
+      }
+      if (whole.length) {
+        await run(Prisma.sql`UPDATE weekly_schedules SET user_id = ${newUserId} WHERE id IN (${Prisma.join(whole.map((w) => w.id))})`);
+      }
+      if (partial.length) {
+        await tx.weeklySchedule.createMany({
+          data: partial.map((w) => ({
+            positionId: w.positionId,
+            weekStart: w.weekStart,
             userId: newUserId,
-            OR: weekly.map((w) => ({ positionId: w.positionId, weekStart: w.weekStart })),
-          },
+            shiftNumber: w.shiftNumber,
+            isGenerated: w.isGenerated,
+          })),
         });
-        const isWhole = (w) => inverse.length > 0
-          || (covers({ startDate, endDate }, toISO(w.weekStart))
-            && covers({ startDate, endDate }, toISO(addDays(w.weekStart, 6))));
-        const whole = weekly.filter(isWhole);
-        const partial = weekly.filter((w) => !isWhole(w));
-        if (whole.length) {
-          await tx.weeklySchedule.updateMany({
-            where: { id: { in: whole.map((w) => w.id) } },
-            data: { userId: newUserId },
-          });
-        }
-        if (partial.length) {
-          await tx.weeklySchedule.createMany({
-            data: partial.map((w) => ({
-              positionId: w.positionId,
-              weekStart: w.weekStart,
-              userId: newUserId,
-              shiftNumber: w.shiftNumber,
-              isGenerated: w.isGenerated,
-            })),
-          });
-        }
       }
 
       // 3. Penugasan backup, sebagai yang digantikan maupun yang menggantikan.
       if (plan.backupDates.length) {
-        await tx.backupAssignment.deleteMany({ where: { absentUserId: newUserId, date: { in: plan.backupDates } } });
-        await tx.backupAssignment.updateMany({
-          where: { absentUserId: oldUserId, date: range },
-          data: { absentUserId: newUserId },
-        });
+        await run(Prisma.sql`DELETE FROM backup_assignments WHERE absent_user_id = ${newUserId} AND \`date\` IN (${Prisma.join(plan.backupDates)})`);
+        await run(Prisma.sql`UPDATE backup_assignments SET absent_user_id = ${newUserId} WHERE absent_user_id = ${oldUserId} AND ${inRange}`);
       }
-      await tx.backupAssignment.updateMany({
-        where: { backupUserId: oldUserId, date: range },
-        data: { backupUserId: newUserId },
-      });
+      if (plan.isBackupForOthers) {
+        await run(Prisma.sql`UPDATE backup_assignments SET backup_user_id = ${newUserId} WHERE backup_user_id = ${oldUserId} AND ${inRange}`);
+      }
 
       // 4. Giliran antrian jobdesk dapur: pegawai baru memakai nomor yang sama.
-      const states = await tx.kitchenJobdeskState.findMany({
-        where: { userId: oldUserId, positionId: { in: positionIds } },
-      });
-      for (const s of states) {
-        await tx.kitchenJobdeskState.upsert({
-          where: { positionId_userId: { positionId: s.positionId, userId: newUserId } },
-          update: { queueIndex: s.queueIndex },
-          create: { positionId: s.positionId, userId: newUserId, queueIndex: s.queueIndex, effectiveFrom: start },
-        });
-      }
+      await run(Prisma.sql`INSERT INTO kitchen_jobdesk_states (position_id, user_id, queue_index, effective_from, is_active, created_at, updated_at)
+        SELECT s.position_id, ${newUserId}, s.queue_index, ${start}, true, ${now}, ${now}
+        FROM kitchen_jobdesk_states s WHERE s.user_id = ${oldUserId} AND s.position_id IN (${ids})
+        ON DUPLICATE KEY UPDATE queue_index = VALUES(queue_index), updated_at = VALUES(updated_at)`);
 
       // 5. Permanen: ambil tempat di roster. RotationState sengaja TIDAK
       //    direset supaya giliran shift pegawai lain tidak bergeser.
       if (permanent) {
-        const slot = { userId: oldUserId, positionId: { in: positionIds } };
-        await tx.positionRoster.updateMany({ where: slot, data: { userId: newUserId } });
-        await tx.positionRosterMonth.updateMany({
-          where: { ...slot, month: { gte: toISO(mondayOf(start)).slice(0, 7) } },
-          data: { userId: newUserId },
-        });
-        await tx.user.update({
-          where: { id: newUserId },
-          data: {
-            department: oldUser.department,
-            offDay: oldUser.offDay,
-            ...(newUser.shiftId ? {} : { shiftId: oldUser.shiftId }),
-          },
-        });
-        if (deactivateOld) await tx.user.update({ where: { id: oldUserId }, data: { isActive: false } });
+        await run(Prisma.sql`UPDATE position_rosters SET user_id = ${newUserId} WHERE user_id = ${oldUserId} AND position_id IN (${ids})`);
+        await run(Prisma.sql`UPDATE position_roster_months SET user_id = ${newUserId}
+          WHERE user_id = ${oldUserId} AND position_id IN (${ids}) AND \`month\` >= ${toISO(mondayOf(start)).slice(0, 7)}`);
+        await run(Prisma.sql`UPDATE users SET department = ${oldUser.department}, off_day = ${oldUser.offDay},
+          shift_id = ${newUser.shiftId ?? oldUser.shiftId}, updated_at = ${now} WHERE id = ${newUserId}`);
+        if (deactivateOld) {
+          await run(Prisma.sql`UPDATE users SET is_active = false, updated_at = ${now} WHERE id = ${oldUserId}`);
+        }
       }
-    }, { maxWait: 10000, timeout: 40000 });
+    }, { maxWait: 10000, timeout: 45000 });
 
     return this._summary(plan);
   }

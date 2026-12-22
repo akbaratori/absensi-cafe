@@ -18,6 +18,10 @@ const endOfMonth = (iso) => {
   return new Date(Date.UTC(y, m, 0)).toISOString().slice(0, 10);
 };
 
+/** Pesan dari server; errorResponse menaruhnya di `error.message`. */
+const errorText = (err, fallback) =>
+  err?.response?.data?.error?.message || err?.response?.data?.message || fallback;
+
 const formatDay = (iso) => new Date(`${iso}T00:00:00Z`).toLocaleDateString('id-ID', {
   weekday: 'short', day: 'numeric', month: 'short', timeZone: 'UTC',
 });
@@ -105,7 +109,7 @@ const ReplaceEmployeePanel = ({ hasDrafts = false, onSaved }) => {
       const res = await previewEmployeeReplacement(payload());
       setPreview(res.data);
     } catch (err) {
-      showError(err?.response?.data?.message || 'Gagal memuat pratinjau');
+      showError(errorText(err, 'Gagal memuat pratinjau'));
     } finally {
       setBusy(false);
     }
@@ -121,7 +125,7 @@ const ReplaceEmployeePanel = ({ hasDrafts = false, onSaved }) => {
       setForm(initialForm());
       if (onSaved) onSaved();
     } catch (err) {
-      showError(err?.response?.data?.message || 'Gagal mengganti pegawai');
+      showError(errorText(err, 'Gagal mengganti pegawai. Data tidak berubah, coba lagi'));
     } finally {
       setBusy(false);
     }

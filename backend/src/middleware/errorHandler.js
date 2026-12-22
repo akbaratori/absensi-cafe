@@ -32,7 +32,8 @@ const errorHandler = (err, req, res, next) => {
   if (err.code && typeof err.code === "string" && err.code.startsWith("P")) {
     switch (err.code) {
       case "P2002": { // Unique constraint violation
-        const fields = err.meta?.target?.join(", ") || "field";
+        // MySQL mengirim nama index (string), database lain daftar kolom (array).
+        const fields = [].concat(err.meta?.target || "field").join(", ");
         return errorResponse(res, 409, "DUPLICATE_ENTRY", `A record with this ${fields} already exists`);
       }
       case "P2025": // Record not found
