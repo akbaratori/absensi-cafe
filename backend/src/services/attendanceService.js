@@ -1283,11 +1283,16 @@ class AttendanceService {
 
     const [users, records, leaves, holidays, shiftRows, graceCfg] = await Promise.all([
       prisma.user.findMany({
-        // Pegawai nonaktif tetap ikut kalau datanya masih punya absensi di
-        // rentang ini; untuk daftar dasar kita ambil yang aktif (atau yang
-        // diminta spesifik).
+        // Pegawai aktif, ditambah pegawai nonaktif yang masih punya absensi di
+        // rentang ini (mis. berhenti/digantikan di tengah bulan) supaya nama,
+        // departemen, cuti, dan tarif gajinya tetap lengkap di rekap.
         where: {
-          ...(userIdNum ? { id: userIdNum } : { isActive: true }),
+          ...(userIdNum ? { id: userIdNum } : {
+            OR: [
+              { isActive: true },
+              { attendances: { some: { date: { gte: period.startDate, lte: period.endDate } } } },
+            ],
+          }),
           ...(dept ? { department: dept } : {}),
         },
         select: {
