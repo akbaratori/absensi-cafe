@@ -51,6 +51,10 @@ router.put('/user-schedule-cell/bulk', authorize('ADMIN'), scheduleController.bu
 // Ubah shift satu pegawai untuk RENTANG tanggal (Admin only)
 router.put('/user-shift-range', authorize('ADMIN'), scheduleController.updateUserShiftRange);
 
+// Ganti pegawai lama dengan pegawai baru mulai tanggal tertentu (Admin only)
+router.post('/replace-employee/preview', authorize('ADMIN'), scheduleController.previewEmployeeReplacement);
+router.post('/replace-employee', authorize('ADMIN'), scheduleController.applyEmployeeReplacement);
+
 // Manual update schedule (Admin only)
 router.put('/:id', authorize('ADMIN'), scheduleController.updateSchedule);
 

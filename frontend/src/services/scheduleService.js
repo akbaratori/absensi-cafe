@@ -133,3 +133,19 @@ export const adjustJobdeskFairness = async (data) => {
     return response.data;
 };
 
+
+/**
+ * Pratinjau penggantian pegawai (tidak mengubah data).
+ * @param {{oldUserId:number, newUserId:number, startDate:string, endDate:string|null,
+ *   permanent:boolean, deactivateOld:boolean}} data
+ */
+export const previewEmployeeReplacement = async (data) => {
+    const response = await api.post('/schedules/replace-employee/preview', data);
+    return response.data;
+};
+
+/** Terapkan penggantian pegawai. Parameter sama dengan pratinjaunya. */
+export const replaceEmployee = async (data) => {
+    const response = await api.post('/schedules/replace-employee', data);
+    return response.data;
+};

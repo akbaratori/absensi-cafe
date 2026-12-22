@@ -9,6 +9,7 @@ import BackupPanel from '../../components/admin/BackupPanel';
 import JobdeskFairnessPanel from '../../components/admin/JobdeskFairnessPanel';
 import JobdeskEmployeeSummaryPanel from '../../components/admin/JobdeskEmployeeSummaryPanel';
 import EmployeeShiftEditor from '../../components/admin/EmployeeShiftEditor';
+import ReplaceEmployeePanel from '../../components/admin/ReplaceEmployeePanel';
 import Modal from '../../components/shared/Modal';
 import Button from '../../components/shared/Button';
 import { showSuccess, showError } from '../../hooks/useToast';
@@ -152,6 +153,8 @@ function getUsersOnDayWithOffDay(schedule, dateISO, shiftNum, offDaySet, backups
   const all = [];
   for (const s of schedule.schedules) {
     if (s.isBackupOnly) continue;
+    // Minggu pergantian pegawai: baris ini bukan miliknya pada tanggal ini.
+    if (s.inactiveDates?.includes(dateISO)) continue;
 
     const userSched = s.userSchedulesByDate?.[dateISO];
     const swapInfo = s.swapsByDate?.[dateISO];
@@ -252,6 +255,8 @@ export default function FullSchedulePage() {
   // dengan generator) — dipakai untuk badge "stasiun kosong" di header tanggal.
   const [coverage, setCoverage]       = useState({});
   const [coverageReload, setCoverageReload] = useState(0);
+  // Dinaikkan setelah ganti pegawai supaya kedua panel rekap memuat ulang.
+  const [recapReload, setRecapReload] = useState(0);
   const [backupsByDate, setBackupsByDate] = useState(new Map());
   const [backupDate, setBackupDate]   = useState(null);
   const [showBackupPanel, setShowBackupPanel] = useState(false);
@@ -894,6 +899,7 @@ export default function FullSchedulePage() {
                   </tr>
                 ))}
                 {wDates.some(dateISO => (schedule.schedules || []).some(s => {
+                  if (s.inactiveDates?.includes(dateISO)) return false;
                   const userSched = s.userSchedulesByDate?.[dateISO];
                   const hasSwap = Boolean(s.swapsByDate?.[dateISO]);
                   const forcedWork = Boolean((userSched?.isManualOverride && !userSched?.isOffDay) || (hasSwap && userSched && !userSched.isOffDay));
@@ -903,7 +909,7 @@ export default function FullSchedulePage() {
                     <td className="px-3 py-2 font-medium text-orange-600 dark:text-orange-400 whitespace-nowrap text-xs">&#127958; Libur</td>
                     {dLabels.map(dl => {
                       const offScheds = (schedule.schedules || []).filter(s => {
-                        if (s.isBackupOnly) return false;
+                        if (s.isBackupOnly || s.inactiveDates?.includes(dl.date)) return false;
                         const userSched = s.userSchedulesByDate?.[dl.date];
                         const hasSwap = Boolean(s.swapsByDate?.[dl.date]);
                         const forcedWork = Boolean((userSched?.isManualOverride && !userSched?.isOffDay) || (hasSwap && userSched && !userSched.isOffDay));
@@ -1191,6 +1197,21 @@ export default function FullSchedulePage() {
             fetchOffDays(activeMonth);
           }}
         />
+        <ReplaceEmployeePanel
+          hasDrafts={drafts.size > 0}
+          onSaved={() => {
+            if (viewMode === 'week') {
+              fetchWeek();
+              fetchBackupsForDates(getWeekDates(weekStart));
+            } else {
+              fetchMonth();
+              fetchBackupsForDates(getMondaysInMonth(monthView).flatMap(ws => getWeekDates(ws)));
+            }
+            fetchOffDays(activeMonth);
+            setCoverageReload(n => n + 1);
+            setRecapReload(n => n + 1);
+          }}
+        />
       </div>
       <div className="flex items-center gap-2 mb-6">
         {viewMode === 'week' ? (
@@ -1233,6 +1254,7 @@ export default function FullSchedulePage() {
           Sengaja di luar exportRef agar tidak ikut masuk gambar/PDF jadwal. */}
       <div className="mb-6">
         <JobdeskFairnessPanel
+          key={`fairness-${recapReload}`}
           month={activeMonth}
           onMonthChange={(m) => { if (m) { setMonthView(m); setViewMode('month'); } }}
         />
@@ -1242,6 +1264,7 @@ export default function FullSchedulePage() {
           berapa jobdesk bulan ini?". Sumber data sama dengan panel di atas. */}
       <div className="mb-6">
         <JobdeskEmployeeSummaryPanel
+          key={`summary-${recapReload}`}
           month={activeMonth}
           onMonthChange={(m) => { if (m) { setMonthView(m); setViewMode('month'); } }}
         />

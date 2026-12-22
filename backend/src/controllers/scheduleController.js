@@ -1,4 +1,5 @@
 const scheduleService = require('../services/scheduleService');
+const employeeReplacementService = require('../services/employeeReplacementService');
 const { successResponse } = require('../utils/response');
 const { AppError, ErrorCodes } = require('../utils/AppError');
 
@@ -338,6 +339,42 @@ class ScheduleController {
                 result,
                 `Jadwal ${result.daysAffected} hari berhasil diperbarui`
             );
+        } catch (err) {
+            next(err);
+        }
+    }
+
+    async previewEmployeeReplacement(req, res, next) {
+        try {
+            const result = await employeeReplacementService.preview(req.body || {});
+            return successResponse(res, 200, result);
+        } catch (err) {
+            next(err);
+        }
+    }
+
+    async applyEmployeeReplacement(req, res, next) {
+        try {
+            const result = await employeeReplacementService.apply(req.body || {});
+
+            // Ringkas: kolom audit_logs.details hanya VARCHAR(191).
+            const auditService = require('../services/auditService');
+            await auditService.log({
+                userId: req.user.id,
+                action: 'UPDATE',
+                entityType: 'EMPLOYEE_REPLACEMENT',
+                entityId: String(result.oldUserId),
+                details: {
+                    old: result.oldUserId,
+                    new: result.newUserId,
+                    start: result.startDate,
+                    end: result.endDate,
+                    deactivated: result.deactivateOld,
+                    cancel: result.isCancellation,
+                },
+            });
+
+            return successResponse(res, 200, result, `${result.newUserName} menggantikan ${result.oldUserName}`);
         } catch (err) {
             next(err);
         }

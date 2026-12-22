@@ -1,6 +1,7 @@
 const { AppError } = require('../utils/AppError');
 const prisma = require('../utils/database');
 const { loadShiftMapByNumber } = require('../utils/shiftResolver');
+const { loadReplacements, ownerOnDate, inactiveDatesInWeek } = require('../utils/employeeReplacement');
 
 /**
  * Rotation Service
@@ -892,13 +893,43 @@ class RotationService {
 
     const mondayISO = toISO(monday);
 
+    // Build all (userId, date) pairs for the 7-day week in one pass.
+    const weekDates = Array.from({ length: 7 }, (_, day) => addDays(monday, day));
+
+    // Penggantian pegawai: satu slot roster bisa dikerjakan dua orang di minggu
+    // pergantian. Slot & giliran shift tetap, hanya pemegangnya per tanggal
+    // yang berbeda.
+    const replacements = await loadReplacements(prisma, [positionId]);
+    const assignmentsByDate = new Map(weekDates.map((dateObj) => {
+      const dateISO = toISO(dateObj);
+      const seen = new Set();
+      const day = [];
+      for (const a of uniqueAssignments) {
+        const userId = ownerOnDate(a.userId, dateISO, replacements);
+        if (seen.has(userId)) continue;
+        seen.add(userId);
+        day.push({ ...a, userId, slotUserId: a.userId });
+      }
+      return [dateISO, day];
+    }));
+    const assignmentsOn = (dateObj) => assignmentsByDate.get(toISO(dateObj)) || [];
+
+    const weeklyAssignments = [];
+    const slotOwners = new Map(); // slotUserId -> userId[] pemegang minggu ini
+    for (const a of [...assignmentsByDate.values()].flat()) {
+      if (!slotOwners.has(a.slotUserId)) slotOwners.set(a.slotUserId, []);
+      const owners = slotOwners.get(a.slotUserId);
+      if (!owners.includes(a.userId)) owners.push(a.userId);
+      if (!weeklyAssignments.some((w) => w.userId === a.userId)) weeklyAssignments.push(a);
+    }
+
     await prisma.weeklySchedule.deleteMany({
       where: { positionId, weekStart: monday },
     });
 
-    if (uniqueAssignments.length) {
+    if (weeklyAssignments.length) {
       await prisma.weeklySchedule.createMany({
-        data: uniqueAssignments.map((a) => ({
+        data: weeklyAssignments.map((a) => ({
           positionId,
           weekStart: monday,
           userId: a.userId,
@@ -907,11 +938,9 @@ class RotationService {
         })),
       });
     }
-    const assignedUserIds = new Set(assignments.map((a) => a.userId));
-    const allRosterIds = roster.map((r) => r.userId);
-
-    // Build all (userId, date) pairs for the 7-day week in one pass.
-    const weekDates = Array.from({ length: 7 }, (_, day) => addDays(monday, day));
+    // Semua pemegang slot minggu ini, urut roster (_splitShifts membagi habis
+    // roster, jadi tidak ada anggota yang tidak kebagian shift).
+    const allRosterIds = [...new Set(roster.flatMap((r) => slotOwners.get(r.userId) || []))];
 
     // Ambil aturan libur dari SEMUA sumber (ManualOffDay "Atur Hari Libur",
     // Leave/cuti APPROVED, OffDayRequest APPROVED, User.offDay mingguan,
@@ -922,13 +951,9 @@ class RotationService {
 
     const pairs = [];
     for (const dateObj of weekDates) {
-      for (const a of assignments) {
+      for (const a of assignmentsOn(dateObj)) {
         const off = isOffOn(a.userId, dateObj);
         pairs.push({ userId: a.userId, date: dateObj, shiftId: off ? null : a.shiftId, isOffDay: off });
-      }
-      for (const userId of allRosterIds) {
-        if (assignedUserIds.has(userId)) continue;
-        pairs.push({ userId, date: dateObj, shiftId: null, isOffDay: true });
       }
     }
 
@@ -1012,7 +1037,7 @@ class RotationService {
         for (const [dayIdx, dateObj] of weekDates.entries()) {
           const dateISO = toISO(dateObj);
           // Staff yang bekerja hari ini (tidak libur).
-          const working = assignments
+          const working = assignmentsOn(dateObj)
             .filter((a) => !isOffOn(a.userId, dateObj))
             .map((a) => a.userId);
           if (!working.length) continue;
@@ -1035,6 +1060,7 @@ class RotationService {
             if (key !== kitchenPeriodKey) {
               kitchenPeriodKey = key;
               kitchenCounts = await this._kitchenLetterCounts(allRosterIds, dateObj);
+              this._shareSlotCounts(kitchenCounts, slotOwners);
             }
           }
 
@@ -1086,7 +1112,7 @@ class RotationService {
             p.date,
             p.userId,
             station,
-            assignments.filter((a) => !isOffOn(a.userId, p.date)).length
+            assignmentsOn(p.date).filter((a) => !isOffOn(a.userId, p.date)).length
           ));
         }
 
@@ -1327,6 +1353,7 @@ class RotationService {
 
         // Antrian tetap Kitchen (queueIndex) — sama seperti yang dipakai generateWeek.
         const stateMap = await this._getOrSeedKitchenStates(position.id, rosterUserIds);
+        const replacements = await loadReplacements(prisma, [position.id]);
         // Jumlah huruf A–D per BULAN (periode pemerataan) — dasar pemerataan,
         // sama dengan generateWeek. Dimuat ulang setiap bulan berganti.
         let kitchenPeriodKey = null;
@@ -1337,17 +1364,36 @@ class RotationService {
           if (isNaN(dateObj.getTime())) continue;
           dateObj.setUTCHours(0, 0, 0, 0);
 
+          // Pemegang slot pada tanggal ini (penggantian pegawai).
+          const dayUserIds = [...new Set(
+            rosterUserIds.map((uid) => ownerOnDate(uid, toISO(dateObj), replacements)),
+          )];
+
           const periodKey = this._kitchenPeriodKey(dateObj);
           if (periodKey !== kitchenPeriodKey) {
             kitchenPeriodKey = periodKey;
-            kitchenCounts = await this._kitchenLetterCounts(rosterUserIds, dateObj);
+            const slotOwners = new Map(rosterUserIds.map((uid) => [uid, [uid]]));
+            const [y, m] = periodKey.split('-').map(Number);
+            const lastDay = new Date(Date.UTC(y, m, 0)).getUTCDate();
+            for (let day = 1; replacements.length && day <= lastDay; day++) {
+              const iso = `${periodKey}-${String(day).padStart(2, '0')}`;
+              for (const [uid, owners] of slotOwners) {
+                const owner = ownerOnDate(uid, iso, replacements);
+                if (!owners.includes(owner)) owners.push(owner);
+              }
+            }
+            kitchenCounts = await this._kitchenLetterCounts(
+              [...new Set([...slotOwners.values()].flat())],
+              dateObj,
+            );
+            this._shareSlotCounts(kitchenCounts, slotOwners);
           }
 
           const userSchedules = await prisma.userSchedule.findMany({
             where: {
               date: dateObj,
               OR: [
-                { userId: { in: rosterUserIds } },
+                { userId: { in: dayUserIds } },
                 { temporaryDepartment: 'KITCHEN' },
               ],
             },
@@ -1960,10 +2006,15 @@ class RotationService {
       }
     }
 
+    const replacements = await loadReplacements(prisma, [positionId]);
+    const weekISOs = weekDates.map((d) => toISO(d));
+
     const enriched = allSchedules.map((s) => {
       const u = userMap.get(s.userId) || null;
       return {
         ...s,
+        // Tanggal di minggu ini yang bukan milik user (penggantian pegawai).
+        inactiveDates: s.isBackupOnly ? [] : inactiveDatesInWeek(s.userId, weekISOs, replacements),
         user: u
           ? { ...u, fullName: u.fullName || u.username || `User ${s.userId}` }
           : { id: s.userId, fullName: `User ${s.userId}`, username: null, department: null },
@@ -2051,13 +2102,21 @@ class RotationService {
 
     // Map date -> schedule entry
     const scheduleByDate = new Map();
+    const replacements = schedules.length
+      ? await loadReplacements(prisma, [...new Set(schedules.map((s) => s.positionId))])
+      : [];
     for (const s of schedules) {
       const ws = new Date(s.weekStart);
+      const inactive = inactiveDatesInWeek(
+        userId,
+        Array.from({ length: 7 }, (_, i) => toISO(addDays(ws, i))),
+        replacements.filter((r) => r.positionId === s.positionId),
+      );
       for (let i = 0; i < 7; i++) {
         const day = new Date(ws);
         day.setUTCDate(day.getUTCDate() + i);
         const iso = toISO(day);
-        if (iso >= fromStr && iso <= toStr) {
+        if (iso >= fromStr && iso <= toStr && !inactive.includes(iso)) {
           scheduleByDate.set(iso, s);
         }
       }
@@ -2465,7 +2524,13 @@ class RotationService {
       select: { userId: true },
       distinct: ['userId'],
     });
-    const userIds = rosterEntries.map((r) => r.userId);
+    // Pegawai yang sudah digantikan tidak ada lagi di roster, tapi hari liburnya
+    // sebelum tanggal penggantian tetap harus tampil.
+    const replacements = await loadReplacements(prisma);
+    const userIds = [...new Set([
+      ...rosterEntries.map((r) => r.userId),
+      ...replacements.flatMap((r) => [r.oldUserId, r.newUserId]),
+    ])];
     if (userIds.length === 0) return [];
 
     // Bangun daftar tanggal dalam rentang
@@ -2581,16 +2646,25 @@ class RotationService {
       weekDates.push(d);
     }
 
-    // Libur dari SEMUA sumber (manual, cuti, tukar libur, libur mingguan,
-    // libur nasional) — sumber yang sama dengan yang dipatuhi generateWeek.
-    const offMap = await this.getOffDayUserIds(positionId, weekDates, rosterUserIds);
-
     // Baca jadwal yang BARU SAJA ditulis, supaya pembagian shift yang
     // dibandingkan adalah pembagian yang benar-benar tersimpan.
     const schedules = await prisma.weeklySchedule.findMany({
       where: { positionId, weekStart: monday },
       orderBy: [{ shiftNumber: 'asc' }, { userId: 'asc' }],
     });
+
+    // Libur dari SEMUA sumber (manual, cuti, tukar libur, libur mingguan,
+    // libur nasional) — sumber yang sama dengan yang dipatuhi generateWeek.
+    const offMap = await this.getOffDayUserIds(
+      positionId,
+      weekDates,
+      rosterUserIds && [...new Set([...rosterUserIds, ...schedules.map((s) => s.userId)])],
+    );
+    const replacements = await loadReplacements(prisma, [positionId]);
+    const weekISOs = weekDates.map((d) => toISO(d));
+    const inactiveMap = new Map(
+      schedules.map((s) => [s.userId, inactiveDatesInWeek(s.userId, weekISOs, replacements)]),
+    );
 
     const out = [];
     for (const date of weekDates) {
@@ -2605,8 +2679,9 @@ class RotationService {
         if (set.has(iso)) offUserIds.add(uid);
       }
 
-      const shift1Users = schedules.filter((s) => s.shiftNumber === 1).map((s) => s.userId);
-      const shift2Users = schedules.filter((s) => s.shiftNumber === 2).map((s) => s.userId);
+      const onDuty = schedules.filter((s) => !inactiveMap.get(s.userId).includes(iso));
+      const shift1Users = onDuty.filter((s) => s.shiftNumber === 1).map((s) => s.userId);
+      const shift2Users = onDuty.filter((s) => s.shiftNumber === 2).map((s) => s.userId);
 
       // Buang yang sedang libur dari tiap shift, lalu hitung sisanya.
       const shift1Active = shift1Users.filter((u) => !offUserIds.has(u));
@@ -2780,7 +2855,14 @@ class RotationService {
       },
     });
 
-    const rosterUserIds = position.rosters.map((r) => r.userId);
+    // Sertakan pegawai yang terlibat penggantian di bulan ini supaya riwayat
+    // pegawai lama tetap tampil walau sudah keluar dari roster.
+    const replacements = await loadReplacements(prisma, [positionId]);
+    const weeklyUserIds = new Set(weekly.map((w) => w.userId));
+    const rosterUserIds = [...new Set([
+      ...position.rosters.map((r) => r.userId),
+      ...replacements.flatMap((r) => [r.oldUserId, r.newUserId]).filter((id) => weeklyUserIds.has(id)),
+    ])];
     const users = rosterUserIds.length
       ? await prisma.user.findMany({
           where: { id: { in: rosterUserIds } },
@@ -2822,7 +2904,9 @@ class RotationService {
           }
         }
 
+        const weekISOs = Array.from({ length: 7 }, (_, d) => toISO(addDays(monday, d)));
         for (const userId of rosterUserIds) {
+          if (inactiveDatesInWeek(userId, weekISOs, replacements).includes(dateISO)) continue;
           const override = overrideByUserDate.get(`${userId}|${dateISO}`);
           let shiftNumber = null;
           let isOffDay = false;
@@ -3374,6 +3458,26 @@ class RotationService {
       }
     } catch (err) {
       console.warn('[rotation] Gagal baca jumlah huruf jobdesk dari log:', err?.message);
+    }
+    return counts;
+  }
+
+  /**
+   * Satukan hitungan huruf semua pemegang satu slot (penggantian pegawai).
+   *
+   * Tanpa ini pegawai pengganti mulai dari 0 di tengah bulan, dianggap "paling
+   * timpang", lalu mengambil huruf yang sama berturut-turut. Objeknya sengaja
+   * DIBAGI, jadi penambahan lewat salah satu pemegang terlihat oleh yang lain.
+   */
+  _shareSlotCounts(counts, slotOwners) {
+    for (const owners of slotOwners.values()) {
+      if (owners.length < 2) continue;
+      const shared = { A: 0, B: 0, C: 0, D: 0, total: 0 };
+      for (const uid of owners) {
+        const c = counts.get(uid);
+        if (c) for (const k of Object.keys(shared)) shared[k] += c[k] || 0;
+      }
+      owners.forEach((uid) => counts.set(uid, shared));
     }
     return counts;
   }

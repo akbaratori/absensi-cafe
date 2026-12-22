@@ -45,6 +45,8 @@ model User {
   positionRosterMonths PositionRosterMonth[]
   kitchenJobdeskStates KitchenJobdeskState[]
   kitchenJobdeskLogs   KitchenJobdeskLog[]
+  replacementsAsOld EmployeeReplacement[] @relation("ReplacementOldUser")
+  replacementsAsNew EmployeeReplacement[] @relation("ReplacementNewUser")
 
   @@index([username])
   @@index([isActive])
@@ -318,6 +320,7 @@ model Position {
   rotationStates RotationState[]
   weeklySchedules WeeklySchedule[]
   jobdesks       PositionJobdesk[]
+  replacements   EmployeeReplacement[]
   kitchenJobdeskStates KitchenJobdeskState[]
 
   @@map("positions")
@@ -382,6 +385,27 @@ model PositionRosterMonth {
   @@index([positionId, month])
   @@index([userId])
   @@map("position_roster_months")
+}
+
+// Penggantian pegawai: mulai startDate, slot rotasi oldUser dikerjakan newUser.
+// endDate null = permanen (roster sudah berisi newUser). Lihat utils/employeeReplacement.js.
+model EmployeeReplacement {
+  id         Int       @id @default(autoincrement())
+  positionId Int       @map("position_id")
+  oldUserId  Int       @map("old_user_id")
+  newUserId  Int       @map("new_user_id")
+  startDate  DateTime  @map("start_date") @db.Date
+  endDate    DateTime? @map("end_date") @db.Date
+  createdAt  DateTime  @default(now()) @map("created_at")
+
+  position Position @relation(fields: [positionId], references: [id], onDelete: Cascade)
+  oldUser  User     @relation("ReplacementOldUser", fields: [oldUserId], references: [id], onDelete: Cascade)
+  newUser  User     @relation("ReplacementNewUser", fields: [newUserId], references: [id], onDelete: Cascade)
+
+  @@index([positionId, startDate])
+  @@index([oldUserId])
+  @@index([newUserId])
+  @@map("employee_replacements")
 }
 
 model RotationState {
