@@ -83,6 +83,8 @@ const adminAttendanceQuerySchema = Joi.object({
 });
 
 const updateAttendanceSchema = Joi.object({
+  // Pindah tanggal absensi (tanggal kalender WITA).
+  date: Joi.string().pattern(/^\d{4}-\d{2}-\d{2}$/).optional(),
   clockIn: Joi.date().iso().optional(),
   // `null` = admin membatalkan jam pulang (mis. pegawai salah tekan pulang),
   // supaya pegawai bisa absen pulang lagi. Lihat attendanceService.updateAdmin.

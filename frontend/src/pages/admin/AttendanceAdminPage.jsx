@@ -33,6 +33,13 @@ const witaInputToISO = (localValue) => {
 };
 
 
+// Geser nilai datetime-local sebanyak selisih dua tanggal (YYYY-MM-DD), jam tetap.
+const shiftInputDate = (localValue, fromDate, toDate) => {
+  if (!localValue) return '';
+  const ms = Date.parse(`${localValue}:00Z`) + Date.parse(toDate) - Date.parse(fromDate);
+  return new Date(ms).toISOString().slice(0, 16);
+};
+
 const AttendanceAdminPage = () => {
   const [attendanceData, setAttendanceData] = useState(null);
   const [loading, setLoading] = useState(true);
@@ -49,7 +56,7 @@ const AttendanceAdminPage = () => {
   const [addModal, setAddModal] = useState(false);
   const [users, setUsers] = useState([]);
   const [usersLoading, setUsersLoading] = useState(false);
-  const [editForm, setEditForm] = useState({ clockIn: '', clockOut: '', status: '', notes: '' });
+  const [editForm, setEditForm] = useState({ date: '', clockIn: '', clockOut: '', status: '', notes: '' });
   const [addForm, setAddForm] = useState({ userId: '', date: '', clockIn: '', clockOut: '', status: 'PRESENT', notes: '' });
   // Modal Pulang Sakit & Kompensasi Libur
   const [sickModal, setSickModal] = useState(false);
@@ -267,12 +274,24 @@ const AttendanceAdminPage = () => {
 
   const handleEditClick = (record) => {
     setEditForm({
+      date: toWitaDateKey(record.date),
       clockIn: toWITAInputValue(record.clockIn),
       clockOut: toWITAInputValue(record.clockOut),
       status: record.status?.toUpperCase() || 'PRESENT',
       notes: record.notes || '',
     });
     setEditModal({ isOpen: true, record });
+  };
+
+  // Jam masuk & keluar ikut pindah ke tanggal baru, jamnya tidak berubah.
+  const handleEditDateChange = (date) => {
+    if (!date) return;
+    setEditForm((f) => ({
+      ...f,
+      date,
+      clockIn: shiftInputDate(f.clockIn, f.date, date),
+      clockOut: shiftInputDate(f.clockOut, f.date, date),
+    }));
   };
 
   const handleEditSubmit = async (e) => {
@@ -290,6 +309,7 @@ const AttendanceAdminPage = () => {
         payload.clockOut = null;
       }
       if (editForm.status) payload.status = editForm.status;
+      if (editForm.date !== toWitaDateKey(editModal.record.date)) payload.date = editForm.date;
       payload.notes = editForm.notes;
       await updateAttendance(editModal.record.id, payload);
       showSuccess('Data absensi berhasil diperbarui');
@@ -523,8 +543,17 @@ const AttendanceAdminPage = () => {
       <Modal isOpen={editModal.isOpen} onClose={() => setEditModal({ isOpen: false, record: null })}
         title={`Edit Absensi — ${editModal.record?.user?.fullName || ''}`} size="md">
         <form onSubmit={handleEditSubmit} className="space-y-4">
-          <div className="bg-gray-50 dark:bg-gray-700/50 rounded-lg p-3 text-sm text-gray-600 dark:text-gray-300">
-            <span className="font-medium">Tanggal:</span> {editModal.record?.date ? formatDate(editModal.record.date) : '-'}
+          <div>
+            <label htmlFor="edit-attendance-date" className="block text-sm font-medium text-gray-700 dark:text-gray-300 mb-1">Tanggal Absensi</label>
+            <input id="edit-attendance-date" type="date" required value={editForm.date} max={toWitaDateKey()}
+              onChange={(e) => handleEditDateChange(e.target.value)}
+              className="w-full px-3 py-2 border border-gray-300 dark:border-gray-600 rounded-md text-sm bg-white dark:bg-gray-700 text-gray-900 dark:text-white" />
+            {editModal.record?.date && editForm.date !== toWitaDateKey(editModal.record.date) && (
+              <p className="mt-1 text-xs text-amber-700 dark:text-amber-300">
+                Dipindah dari {formatDate(editModal.record.date)}. Jam masuk dan keluar ikut pindah, dan status
+                Hadir/Terlambat dihitung ulang sesuai shift di tanggal baru.
+              </p>
+            )}
           </div>
           <div className="grid grid-cols-2 gap-4">
             <div>

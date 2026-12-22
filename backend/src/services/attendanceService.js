@@ -639,6 +639,14 @@ class AttendanceService {
       throw ErrorCodes.ATTENDANCE_ERRORS.ATTENDANCE_NOT_FOUND;
     }
 
+    // ── Pindah tanggal ────────────────────────────────────────────────────
+    const { date: requestedDate, ...otherUpdates } = updates;
+    const previousDate = toWITADateString(record.date);
+    const targetDate = requestedDate || previousDate;
+    const moved = targetDate !== previousDate;
+    updates = otherUpdates;
+    if (moved) updates = await this._prepareDateMove(record, updates, previousDate, targetDate);
+
     // `clockOut: null` = admin membatalkan jam pulang (pegawai salah tekan
     // pulang). Tanpa alur ini, mengosongkan input tidak mengubah apa pun dan
     // tombol "Pulang" pegawai tetap mati karena `canClockOut` = !record.clockOut.
@@ -687,7 +695,7 @@ class AttendanceService {
       const adminKeptStatus = status === undefined || status === currentStatus;
       if (adminKeptStatus && (currentStatus === 'HALF_DAY' || currentStatus === 'ABSENT')) {
         const attConfig = await getAttendanceConfig(prisma);
-        const { shift } = await this.resolveEffectiveShift(record.userId, toWITADateString(record.date));
+        const { shift } = await this.resolveEffectiveShift(record.userId, targetDate);
         if (shift) {
           attConfig.workStartTime = shift.startTime;
           attConfig.workEndTime = shift.endTime;
@@ -705,6 +713,18 @@ class AttendanceService {
       };
     }
 
+    // Pindah tanggal: jam masuk yang sama bisa telat atau tidak, tergantung
+    // shift di tanggal baru. Status yang sengaja diganti admin tetap dihormati.
+    if (moved && ['PRESENT', 'LATE'].includes(record.status) && (status === undefined || status === record.status)) {
+      const { shift } = await this.resolveEffectiveShift(record.userId, targetDate);
+      if (shift) {
+        const attConfig = await getAttendanceConfig(prisma);
+        attConfig.workStartTime = shift.startTime;
+        attConfig.workEndTime = shift.endTime;
+        status = calculateAttendanceStatus(new Date(effectiveClockIn), attConfig).status;
+      }
+    }
+
     // ── Hitung ulang menit telat bila jam masuk / status ikut diubah ──────
     // Tanpa langkah ini, `lateMinutes` tetap menyimpan angka lama hasil
     // perhitungan shift yang salah (mis. staff shift 2 pernah dinilai terhadap
@@ -719,7 +739,7 @@ class AttendanceService {
         recomputedLateMinutes = 0;
       } else {
         const attConfig = await getAttendanceConfig(prisma);
-        const { shift } = await this.resolveEffectiveShift(record.userId, toWITADateString(record.date));
+        const { shift } = await this.resolveEffectiveShift(record.userId, targetDate);
         if (shift) {
           attConfig.workStartTime = shift.startTime;
           attConfig.workEndTime = shift.endTime;
@@ -730,6 +750,7 @@ class AttendanceService {
 
     const updateData = {
       ...updates,
+      ...(moved && { date: new Date(`${targetDate}T00:00:00+08:00`) }),
       ...cancelExtras,
       ...(status && { status }),
       ...(recomputedLateMinutes !== undefined && { lateMinutes: recomputedLateMinutes }),
@@ -738,7 +759,15 @@ class AttendanceService {
 
     // Audit trail: log admin edit. Jam pulang lama ikut tercatat di `before`,
     // jadi pembatalan jam pulang tetap bisa ditelusuri.
-    await auditService.logAttendanceUpdate(adminId, id, {
+    // Pindah tanggal dicatat sebagai teks ringkas: kolom `details` hanya
+    // VARCHAR(191), sedangkan JSON before/after dengan tanggal melebihi itu.
+    const witaTime = (d) => (d ? toWITA(d).toISOString().slice(0, 16).replace('T', ' ') : '-');
+    await auditService.logAttendanceUpdate(adminId, id, moved ? [
+      `Pindah tanggal ${previousDate} → ${targetDate}`,
+      `masuk ${witaTime(record.clockIn)} → ${witaTime(updatedRecord.clockIn)}`,
+      `pulang ${witaTime(record.clockOut)} → ${witaTime(updatedRecord.clockOut)}`,
+      `status ${record.status} → ${updatedRecord.status}`,
+    ].join(' | ') : {
       before: { clockIn: record.clockIn, clockOut: record.clockOut, status: record.status, lateMinutes: record.lateMinutes },
       after: cancelClockOut
         ? { ...updates, clockOut: null, status: updateData.status ?? record.status, lateMinutes: updateData.lateMinutes, clockOutCancelled: true }
@@ -754,6 +783,39 @@ class AttendanceService {
       status: formatStatus(updatedRecord.status),
       notes: updatedRecord.notes,
     };
+  }
+
+  /**
+   * Validasi pindah tanggal absensi dan geser jam yang tidak dikirim pemanggil.
+   * Foto, lokasi, dan IP tidak disentuh.
+   */
+  async _prepareDateMove(record, updates, previousDate, targetDate) {
+    const target = new Date(`${targetDate}T00:00:00Z`);
+    if (Number.isNaN(target.getTime()) || target.toISOString().slice(0, 10) !== targetDate) {
+      throw new AppError('Tanggal absensi tidak valid', 400, 'VALIDATION_ERROR');
+    }
+    if (targetDate > toWITADateString(new Date())) {
+      throw new AppError('Tanggal absensi tidak boleh melewati hari ini', 400, 'VALIDATION_ERROR');
+    }
+
+    const existing = await attendanceRepository.findByUserIdAndDate(record.userId, targetDate);
+    if (existing && existing.id !== record.id) {
+      throw new AppError(
+        `Pegawai ini sudah punya absensi pada tanggal ${targetDate}. Hapus atau edit data itu dulu.`,
+        409,
+        'DUPLICATE_ATTENDANCE',
+      );
+    }
+
+    const shiftMs = target - new Date(`${previousDate}T00:00:00Z`);
+    const next = { ...updates };
+    if (next.clockIn === undefined) next.clockIn = new Date(record.clockIn.getTime() + shiftMs);
+    if (next.clockOut === undefined && record.clockOut) next.clockOut = new Date(record.clockOut.getTime() + shiftMs);
+
+    if (toWITADateString(new Date(next.clockIn)) !== targetDate) {
+      throw new AppError('Tanggal pada Jam Masuk harus sama dengan tanggal absensi', 400, 'VALIDATION_ERROR');
+    }
+    return next;
   }
 
   /**

@@ -106,6 +106,7 @@ class AttendanceRepository {
     return await prisma.attendance.update({
       where: { id },
       data: {
+        ...(data.date !== undefined && { date: data.date }),
         ...(data.clockIn !== undefined && { clockIn: data.clockIn }),
         ...(data.clockOut !== undefined && { clockOut: data.clockOut }),
         ...(data.clockInLocation !== undefined && { clockInLocation: data.clockInLocation }),
