@@ -1,9 +1,10 @@
-import { useEffect, useRef, useState } from 'react';
-import { Link } from 'react-router-dom';
-import { AlertTriangle, Database, RotateCcw, Send, Sparkles } from 'lucide-react';
+import { useCallback, useEffect, useRef, useState } from 'react';
+import { Link, useSearchParams } from 'react-router-dom';
+import { AlertTriangle, Database, History, Plus, Send, Sparkles, Trash2 } from 'lucide-react';
+import toast from 'react-hot-toast';
 import Card from '../../components/shared/Card';
 import Button from '../../components/shared/Button';
-import { askAttendance } from '../../services/glmService';
+import { askAttendance, deleteConversation, getConversation, listConversations } from '../../services/glmService';
 
 const SUGGESTIONS = [
   'Rekap absen bulan ini: jumlah masuk, terlambat, dan tidak hadir',
@@ -14,14 +15,16 @@ const SUGGESTIONS = [
 
 // Batas yang sama dengan attendanceChatSchema di backend.
 const MAX_MESSAGE = 1000;
-const MAX_HISTORY = 10;
-const MAX_HISTORY_CHARS = 4000;
 
 const num = (v) => Number(v || 0).toLocaleString('id-ID', { maximumFractionDigits: 1 });
 
 const formatDate = (iso) => new Date(`${iso}T00:00:00Z`).toLocaleDateString('id-ID', {
   day: 'numeric', month: 'short', year: 'numeric', timeZone: 'UTC',
 });
+const formatDateTime = (iso) => new Date(iso).toLocaleString('id-ID', {
+  day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit',
+});
+const errorMessage = (err) => err.response?.data?.error?.message || 'Tidak bisa menghubungi server. Periksa koneksi lalu coba lagi.';
 const formatPeriod = ({ start, end }) => (start === end ? formatDate(start) : `${formatDate(start)} – ${formatDate(end)}`);
 
 const RECAP_COLUMNS = [
@@ -108,12 +111,107 @@ const AnswerText = ({ text }) => (
   </p>
 );
 
+const HistoryList = ({ conversations, activeId, disabled, onOpen, onDelete, onRetry, failed }) => {
+  if (failed) {
+    return (
+      <p className="p-4 text-sm text-gray-600 dark:text-gray-400">
+        Riwayat gagal dimuat.{' '}
+        <button type="button" onClick={onRetry} className="text-primary-600 dark:text-primary-400 underline">Coba lagi</button>
+      </p>
+    );
+  }
+  if (!conversations) return <p className="p-4 text-sm text-gray-500 dark:text-gray-400">Memuat…</p>;
+  if (conversations.length === 0) {
+    return <p className="p-4 text-sm text-gray-500 dark:text-gray-400">Belum ada riwayat. Pertanyaan Anda akan tersimpan di sini.</p>;
+  }
+  return (
+    <ul className="max-h-72 lg:max-h-[32rem] overflow-y-auto p-2 space-y-1">
+      {conversations.map((c) => (
+        <li
+          key={c.id}
+          className={`flex items-center rounded-lg ${c.id === activeId ? 'bg-primary-50 dark:bg-primary-900/30' : 'hover:bg-gray-100 dark:hover:bg-gray-700'}`}
+        >
+          <button
+            type="button"
+            onClick={() => onOpen(c.id)}
+            disabled={disabled}
+            aria-current={c.id === activeId ? 'true' : undefined}
+            className="flex-1 min-w-0 text-left px-3 py-2 disabled:opacity-60"
+          >
+            <span className="block truncate text-sm text-gray-900 dark:text-gray-100" title={c.title}>{c.title}</span>
+            <span className="block text-xs text-gray-500 dark:text-gray-400">{formatDateTime(c.updatedAt)}</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => onDelete(c)}
+            disabled={disabled}
+            aria-label={`Hapus percakapan ${c.title}`}
+            className="p-3 text-gray-400 hover:text-red-600 dark:hover:text-red-400 disabled:opacity-60"
+          >
+            <Trash2 className="w-4 h-4" />
+          </button>
+        </li>
+      ))}
+    </ul>
+  );
+};
+
 const AskAIPage = () => {
+  // Percakapan aktif disimpan di URL supaya tetap terbuka setelah halaman dimuat ulang.
+  const [searchParams, setSearchParams] = useSearchParams();
+  const activeId = Number(searchParams.get('c')) || null;
+
+  const [conversations, setConversations] = useState(null);
+  const [historyFailed, setHistoryFailed] = useState(false);
+  const [showHistory, setShowHistory] = useState(false); // hanya berpengaruh di layar kecil
   const [messages, setMessages] = useState([]);
   const [input, setInput] = useState('');
-  const [loading, setLoading] = useState(false);
+  const [loading, setLoading] = useState(false); // menunggu jawaban AI
+  const [opening, setOpening] = useState(false); // membuka percakapan lama
   const [error, setError] = useState(null);
   const endRef = useRef(null);
+  // Id yang isinya sudah tampil; mencegah memuat ulang percakapan yang baru dibuat.
+  const loadedId = useRef(null);
+  const busy = loading || opening;
+
+  const loadHistory = useCallback(async () => {
+    setHistoryFailed(false);
+    try {
+      setConversations(await listConversations());
+    } catch {
+      setHistoryFailed(true);
+    }
+  }, []);
+
+  useEffect(() => { loadHistory(); }, [loadHistory]);
+
+  useEffect(() => {
+    if (activeId === loadedId.current) return undefined;
+    loadedId.current = activeId;
+    setError(null);
+    setMessages([]);
+    if (!activeId) {
+      setOpening(false);
+      return undefined;
+    }
+
+    let cancelled = false;
+    setOpening(true);
+    getConversation(activeId)
+      .then((c) => { if (!cancelled) setMessages(c.messages); })
+      .catch((err) => {
+        if (cancelled) return;
+        loadedId.current = null;
+        setSearchParams({}, { replace: true });
+        toast.error(errorMessage(err));
+      })
+      .finally(() => { if (!cancelled) setOpening(false); });
+    return () => {
+      cancelled = true;
+      // StrictMode menjalankan efek dua kali: izinkan pemuatan berikutnya.
+      loadedId.current = undefined;
+    };
+  }, [activeId, setSearchParams]);
 
   useEffect(() => {
     if (messages.length || error) endRef.current?.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
@@ -121,24 +219,37 @@ const AskAIPage = () => {
 
   const ask = async (text) => {
     const question = text.trim();
-    if (!question || loading) return;
+    if (!question || busy) return;
 
-    const history = messages
-      .slice(-MAX_HISTORY)
-      .map(({ role, content }) => ({ role, content: content.slice(0, MAX_HISTORY_CHARS) }));
+    // Tombol Back bisa mengganti percakapan selagi menunggu; jawaban yang datang
+    // belakangan tidak boleh masuk ke percakapan lain (tetap ada di riwayat).
+    const startedIn = loadedId.current;
+    const stillHere = () => loadedId.current === startedIn;
 
     setInput('');
     setError(null);
     setMessages((prev) => [...prev, { role: 'user', content: question }]);
     setLoading(true);
     try {
-      const { answer, sources } = await askAttendance(question, history);
+      const { answer, sources, conversationId, saved } = await askAttendance(question, activeId);
+      if (!stillHere()) {
+        loadHistory();
+        return;
+      }
       setMessages((prev) => [...prev, { role: 'assistant', content: answer, sources }]);
+      if (saved) {
+        loadedId.current = conversationId;
+        if (conversationId !== activeId) setSearchParams({ c: String(conversationId) }, { replace: true });
+        loadHistory();
+      } else {
+        toast.error('Jawaban ini tidak tersimpan di riwayat.');
+      }
     } catch (err) {
+      if (!stillHere()) return;
       // Pertanyaan dikembalikan ke kolom input supaya tidak perlu diketik ulang.
       setMessages((prev) => prev.slice(0, -1));
       setInput(question);
-      setError(err.response?.data?.error?.message || 'Tidak bisa menghubungi server. Periksa koneksi lalu coba lagi.');
+      setError(errorMessage(err));
     } finally {
       setLoading(false);
     }
@@ -149,9 +260,29 @@ const AskAIPage = () => {
     ask(input);
   };
 
-  const reset = () => {
+  const openConversation = (id) => {
+    setShowHistory(false);
+    if (id !== activeId) setSearchParams({ c: String(id) });
+  };
+
+  const startNew = () => {
+    setShowHistory(false);
     setMessages([]);
     setError(null);
+    loadedId.current = null;
+    setSearchParams({});
+  };
+
+  const handleDelete = async (conversation) => {
+    if (!window.confirm(`Hapus percakapan "${conversation.title}"? Tindakan ini tidak bisa dibatalkan.`)) return;
+    try {
+      await deleteConversation(conversation.id);
+      setConversations((prev) => prev?.filter((c) => c.id !== conversation.id) ?? prev);
+      if (conversation.id === activeId) startNew();
+      toast.success('Percakapan dihapus.');
+    } catch (err) {
+      toast.error(errorMessage(err));
+    }
   };
 
   return (
@@ -164,16 +295,41 @@ const AskAIPage = () => {
             <Link to="/admin/attendance-recap" className="text-primary-600 dark:text-primary-400 underline">Rekap Absensi</Link>.
           </p>
         </div>
-        {messages.length > 0 && (
-          <Button variant="secondary" size="sm" onClick={reset} disabled={loading}>
-            <RotateCcw className="w-4 h-4" /> Mulai baru
-          </Button>
-        )}
+        <Button variant="secondary" size="sm" onClick={startNew} disabled={busy || messages.length === 0} className="whitespace-nowrap">
+          <Plus className="w-4 h-4" /> Chat baru
+        </Button>
       </div>
 
-      <Card className="p-4 sm:p-6">
+      <div className="grid gap-4 lg:grid-cols-[17rem_minmax(0,1fr)] items-start">
+      <Card>
+        <button
+          type="button"
+          onClick={() => setShowHistory((v) => !v)}
+          aria-expanded={showHistory}
+          className="lg:hidden w-full flex items-center gap-2 px-4 py-3 text-sm font-medium text-gray-900 dark:text-white"
+        >
+          <History className="w-4 h-4" /> Riwayat chat {conversations ? `(${conversations.length})` : ''}
+        </button>
+        <h2 className="hidden lg:flex items-center gap-2 px-4 py-3 text-sm font-medium text-gray-900 dark:text-white">
+          <History className="w-4 h-4" /> Riwayat chat
+        </h2>
+        <div className={`${showHistory ? 'block' : 'hidden'} lg:block border-t border-gray-200 dark:border-gray-700`}>
+          <HistoryList
+            conversations={conversations}
+            activeId={activeId}
+            disabled={busy}
+            failed={historyFailed}
+            onOpen={openConversation}
+            onDelete={handleDelete}
+            onRetry={loadHistory}
+          />
+        </div>
+      </Card>
+
+      <Card className="p-4 sm:p-6 min-w-0">
         <div className="space-y-5" aria-live="polite">
-          {messages.length === 0 && !loading && (
+          {opening && <p className="text-sm text-gray-600 dark:text-gray-400">Membuka percakapan…</p>}
+          {messages.length === 0 && !busy && (
             <div>
               <p className="text-sm text-gray-600 dark:text-gray-400 mb-3">Contoh pertanyaan:</p>
               <div className="flex flex-wrap gap-2">
@@ -231,14 +387,16 @@ const AskAIPage = () => {
             placeholder="Contoh: rekap absen Desember ini"
             aria-label="Pertanyaan"
           />
-          <Button type="submit" loading={loading} disabled={!input.trim()}>
+          <Button type="submit" loading={loading} disabled={opening || !input.trim()}>
             {!loading && <Send className="w-4 h-4" />} Kirim
           </Button>
         </form>
         <p className="mt-2 text-xs text-gray-500 dark:text-gray-400">
           Nama pegawai dan data kehadiran dikirim ke OpenRouter dan penyedia modelnya untuk dijawab. Gaji, foto, dan lokasi tidak dikirim.
+          Riwayat hanya bisa dilihat oleh Anda; tabel di dalamnya adalah data saat pertanyaan dijawab.
         </p>
       </Card>
+      </div>
     </div>
   );
 };

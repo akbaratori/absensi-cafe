@@ -22,13 +22,18 @@ export const chatWithAI = async (message, history = []) => {
 /**
  * Tanya jawab data absensi (admin). Angka pada `sources` langsung dari database.
  * @param {string} message
- * @param {Array<{role: string, content: string}>} history
- * @returns {Promise<{answer: string, sources: Array}>}
+ * @param {number|null} conversationId - null = percakapan baru
+ * @returns {Promise<{answer: string, sources: Array, conversationId: number|null, saved: boolean}>}
  */
-export const askAttendance = async (message, history = []) => {
-  const response = await api.post('/glm/attendance-chat', { message, history });
+export const askAttendance = async (message, conversationId = null) => {
+  const response = await api.post('/glm/attendance-chat', { message, conversationId });
   return response.data.data;
 };
+
+/** Riwayat chat Tanya AI milik admin yang login. */
+export const listConversations = async () => (await api.get('/glm/conversations')).data.data;
+export const getConversation = async (id) => (await api.get(`/glm/conversations/${id}`)).data.data;
+export const deleteConversation = async (id) => { await api.delete(`/glm/conversations/${id}`); };
 
 /**
  * Analyze attendance data using AI

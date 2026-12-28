@@ -43,6 +43,14 @@ router.post(
 );
 
 /**
+ * Riwayat chat Tanya AI, hanya milik admin yang login.
+ * @access  Private (Admin only)
+ */
+router.get('/conversations', authenticate, authorize('ADMIN'), glmController.listConversations);
+router.get('/conversations/:id', authenticate, authorize('ADMIN'), glmController.getConversation);
+router.delete('/conversations/:id', authenticate, authorize('ADMIN'), glmController.deleteConversation);
+
+/**
  * @route   POST /api/v1/glm/analyze
  * @desc    Analyze attendance patterns using AI
  * @access  Private (Admin only)
