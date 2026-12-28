@@ -88,7 +88,7 @@ class AuditService {
      * Dipakai endpoint bulk supaya 100+ sel tidak menghasilkan 100+ round-trip
      * audit log; isi tiap baris identik dengan `logScheduleChange`.
      */
-    async logScheduleBulkChange(adminId, changes) {
+    async logScheduleBulkChange(adminId, changes, extra = {}) {
         const rows = (Array.isArray(changes) ? changes : []).filter(Boolean);
         if (rows.length === 0) return;
         try {
@@ -106,6 +106,7 @@ class AuditService {
                         kitchenStation: c.isOffDay ? null : (c.kitchenStation ?? null),
                         temporaryDepartment: c.temporaryDepartment ?? null,
                         bulk: true,
+                        ...extra,
                     }),
                 })),
             });

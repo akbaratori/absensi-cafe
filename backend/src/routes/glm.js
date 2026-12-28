@@ -51,6 +51,13 @@ router.get('/conversations/:id', authenticate, authorize('ADMIN'), glmController
 router.delete('/conversations/:id', authenticate, authorize('ADMIN'), glmController.deleteConversation);
 
 /**
+ * Terapkan / batalkan usulan perubahan jadwal dari Tanya AI.
+ * Isi perubahannya diambil dari riwayat chat di server, bukan dari body.
+ */
+router.post('/conversations/:id/proposals/:proposalId/apply', authenticate, authorize('ADMIN'), glmController.applyProposal);
+router.post('/conversations/:id/proposals/:proposalId/cancel', authenticate, authorize('ADMIN'), glmController.cancelProposal);
+
+/**
  * @route   POST /api/v1/glm/analyze
  * @desc    Analyze attendance patterns using AI
  * @access  Private (Admin only)
