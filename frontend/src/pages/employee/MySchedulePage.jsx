@@ -403,7 +403,7 @@ const MySchedulePage = () => {
                                                     ? 'bg-blue-50 text-blue-700 border-blue-100 dark:bg-blue-900/20 dark:text-blue-300 dark:border-blue-800'
                                                     : 'bg-orange-50 text-orange-700 border-orange-100 dark:bg-orange-900/20 dark:text-orange-300 dark:border-orange-800'
                                                     }`}>
-                                                    {schedule.shiftNumber === 1 ? 'Pagi' : 'Siang'}
+                                                    {schedule.shiftLabel || (schedule.shiftNumber === 1 ? 'Pagi' : 'Siang')}
                                                 </div>
                                                 )}
                                                 {/* Info perubahan shift karena backup — cegah salah paham jam masuk */}
@@ -502,7 +502,7 @@ const MySchedulePage = () => {
                                             <div className="grid grid-cols-1 gap-1">
                                                 <div className="flex justify-between items-center">
                                                     <p className="font-semibold text-gray-900 dark:text-white">
-                                                        {schedule.shiftNumber === 1 ? 'Shift Pagi' : schedule.shiftNumber === 2 ? 'Shift Siang' : '🔄 Backup'}
+                                                        {schedule.shiftLabel ? schedule.shiftLabel : schedule.shiftNumber === 1 ? 'Shift Pagi' : schedule.shiftNumber === 2 ? 'Shift Siang' : '🔄 Backup'}
                                                     </p>
                                                 </div>
                                                 {schedule.isBackup && schedule.originalShiftNumber && schedule.originalShiftNumber !== schedule.shiftNumber && (

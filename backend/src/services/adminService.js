@@ -5,6 +5,7 @@ const authService = require('./authService');
 const prisma = require('../utils/database');
 const { configCache } = require('../utils/cache');
 const auditService = require('./auditService');
+const { isPartTime } = require('../utils/partTime');
 
 class AdminService {
   /**
@@ -46,6 +47,17 @@ class AdminService {
       shiftId: data.shiftId,
       hourlyRate: data.hourlyRate,
       employeeId,
+      department: data.department,
+      ...(isPartTime(data) && {
+        employmentType: data.employmentType,
+        monthlySalary: data.monthlySalary,
+        latePenaltyFlat: data.latePenaltyFlat,
+        excessOffPenalty: data.excessOffPenalty,
+        contractStart: data.contractStart,
+        contractEnd: data.contractEnd,
+        // Libur part time diatur per tanggal, bukan hari tetap mingguan.
+        offDay: null,
+      }),
     });
 
     // Audit trail
@@ -121,6 +133,8 @@ class AdminService {
     if (email !== undefined) {
       updateData.email = email;
     }
+
+    if (isPartTime(data)) updateData.offDay = null;
 
     // Handle password update if provided
     if (data.password) {

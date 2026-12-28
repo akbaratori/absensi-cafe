@@ -38,6 +38,14 @@ const attendanceHistorySchema = Joi.object({
 });
 
 // User Validators
+const contractDate = Joi.string().pattern(/^\d{4}-\d{2}-\d{2}$/).optional().allow('', null);
+// Kontrak selesai tidak boleh sebelum mulai (perbandingan string YYYY-MM-DD aman).
+const contractOrder = (value, helpers) => (
+  value.contractStart && value.contractEnd && value.contractEnd < value.contractStart
+    ? helpers.message('Tanggal kontrak selesai tidak boleh sebelum tanggal mulai')
+    : value
+);
+
 const createUserSchema = Joi.object({
   username: Joi.string().pattern(/^[a-zA-Z0-9._-]+$/).min(3).max(50).required().messages({
     'string.pattern.base': 'Username can only contain letters, numbers, dots, underscores, and hyphens',
@@ -50,9 +58,15 @@ const createUserSchema = Joi.object({
   shiftId: Joi.number().integer().optional().allow(null),
   employeeId: Joi.string().max(20).optional().allow('', null),
   hourlyRate: Joi.number().min(0).default(0),
+  employmentType: Joi.string().valid('FULL_TIME', 'PART_TIME').default('FULL_TIME'),
+  monthlySalary: Joi.number().integer().min(0).when('employmentType', { is: 'PART_TIME', then: Joi.number().min(1).required() }),
+  latePenaltyFlat: Joi.number().integer().min(0).optional(),
+  excessOffPenalty: Joi.number().integer().min(0).optional(),
+  contractStart: contractDate.when('employmentType', { is: 'PART_TIME', then: Joi.string().disallow('', null).required() }),
+  contractEnd: contractDate,
   department: Joi.string().valid('BAR', 'KITCHEN').default('BAR'),
   offDay: Joi.number().integer().min(0).max(6).optional().allow(null),
-});
+}).custom(contractOrder);
 
 const updateUserSchema = Joi.object({
   username: Joi.string().pattern(/^[a-zA-Z0-9._-]+$/).min(3).max(50).optional().messages({
@@ -67,9 +81,15 @@ const updateUserSchema = Joi.object({
   isActive: Joi.boolean().optional(),
   employeeId: Joi.string().max(20).optional().allow('', null),
   hourlyRate: Joi.number().min(0).optional(),
+  employmentType: Joi.string().valid('FULL_TIME', 'PART_TIME').optional(),
+  monthlySalary: Joi.number().integer().min(0).when('employmentType', { is: 'PART_TIME', then: Joi.number().min(1) }),
+  latePenaltyFlat: Joi.number().integer().min(0).optional(),
+  excessOffPenalty: Joi.number().integer().min(0).optional(),
+  contractStart: contractDate,
+  contractEnd: contractDate,
   department: Joi.string().valid('BAR', 'KITCHEN').optional(),
   offDay: Joi.number().integer().min(0).max(6).optional().allow(null),
-});
+}).custom(contractOrder);
 
 // Admin Validators
 const adminAttendanceQuerySchema = Joi.object({

@@ -273,6 +273,9 @@ const UsersPage = () => {
                       <span className="inline-flex items-center px-2.5 py-0.5 rounded-full text-xs font-medium bg-blue-100 text-blue-800 dark:bg-blue-900/30 dark:text-blue-300 w-fit">
                         {formatRole(user.role)}
                       </span>
+                      {user.employmentType === 'PART_TIME' && (
+                        <span className="w-fit px-2 py-0.5 rounded-full text-xs font-medium bg-teal-100 text-teal-800 dark:bg-teal-900/30 dark:text-teal-300">Part Time</span>
+                      )}
                     </div>
                   </td>
                   <td className="px-6 py-4 whitespace-nowrap">
@@ -350,6 +353,9 @@ const UsersPage = () => {
                 <span className="px-2 py-1 rounded-full bg-blue-100 text-blue-800 dark:bg-blue-900/30 dark:text-blue-300">
                   {formatRole(user.role)}
                 </span>
+                {user.employmentType === 'PART_TIME' && (
+                  <span className="px-2 py-1 rounded-full text-xs font-medium bg-teal-100 text-teal-800 dark:bg-teal-900/30 dark:text-teal-300">Part Time</span>
+                )}
                 <span className={`px-2 py-1 rounded-full ${user.department === 'KITCHEN' ? 'bg-orange-100 text-orange-800 dark:bg-orange-900/30 dark:text-orange-300' : 'bg-gray-100 text-gray-800 dark:bg-gray-700 dark:text-gray-300'}`}>
                   {user.department || 'BAR'}
                 </span>

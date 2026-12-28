@@ -1,6 +1,7 @@
 const prisma = require('../utils/database');
 const { toWITA, computeLatePenalty } = require('../utils/attendanceHelpers');
 const { findShiftById } = require('../utils/shiftResolver');
+const { isPartTime } = require('../utils/partTime');
 
 /**
  * Denda keterlambatan bertingkat per pegawai untuk satu rentang tanggal.
@@ -54,8 +55,23 @@ async function computeUserLatePenalties({ userId, startDate, endDate, config }) 
   const cfg = config || await getPenaltyConfig();
   const tierCounts = { low: 0, high: 0, severe: 0 };
 
+  // Part time: satu nominal flat per kejadian telat, bukan denda bertingkat.
+  const owner = await prisma.user.findUnique({
+    where: { id: userId },
+    select: { employmentType: true, latePenaltyFlat: true },
+  });
+  const flatPenalty = isPartTime(owner) ? owner.latePenaltyFlat : null;
+
   const lateRecords = await prisma.attendance.findMany({
-    where: { userId, status: 'LATE', date: { gte: startDate, lte: endDate } },
+    where: {
+      userId,
+      date: { gte: startDate, lte: endDate },
+      // Shift part time hanya 6 jam: telat > 1 jam membuat durasinya berubah
+      // menjadi HALF_DAY/ABSENT saat absen pulang. Telatnya tetap harus terhitung.
+      ...(flatPenalty === null
+        ? { status: 'LATE' }
+        : { OR: [{ status: 'LATE' }, { status: { in: ['HALF_DAY', 'ABSENT'] }, lateMinutes: { gt: 0 } }] }),
+    },
     orderBy: { date: 'asc' },
     select: {
       id: true,
@@ -66,7 +82,7 @@ async function computeUserLatePenalties({ userId, startDate, endDate, config }) 
   });
 
   if (lateRecords.length === 0) {
-    return { config: cfg, records: [], lateCount: 0, withinToleranceCount: 0, totalDeduction: 0, tierCounts };
+    return { config: cfg, flatPenalty, records: [], lateCount: 0, withinToleranceCount: 0, totalDeduction: 0, tierCounts };
   }
 
   // Ambil UserSchedule untuk semua tanggal LATE sekaligus (batch query).
@@ -124,7 +140,7 @@ async function computeUserLatePenalties({ userId, startDate, endDate, config }) 
       shiftStart,
       graceMinutes: effectiveGrace,
       minutesLate: result.minutesLate,
-      penalty: result.penalty,
+      penalty: flatPenalty !== null && !result.withinTolerance ? flatPenalty : result.penalty,
       withinTolerance: result.withinTolerance,
       tier: result.tier,
     };
@@ -138,6 +154,7 @@ async function computeUserLatePenalties({ userId, startDate, endDate, config }) 
 
   return {
     config: cfg,
+    flatPenalty,
     records,
     lateCount: counted.length,
     withinToleranceCount: records.length - counted.length,

@@ -6,7 +6,41 @@ import { showSuccess, showError } from '../../hooks/useToast';
 import { getAllShifts } from '../../services/shiftService';
 import { createUser, updateUser, getNextEmployeeId } from '../../services/adminService';
 
-const UserModal = ({ isOpen, onClose, user = null, onSuccess }) => {
+const PART_TIME_DEFAULTS = {
+    employmentType: 'FULL_TIME',
+    monthlySalary: '',
+    latePenaltyFlat: 5000,
+    excessOffPenalty: 10000,
+    contractStart: '',
+    contractEnd: '',
+};
+
+const partTimeFieldsOf = (user) => ({
+    employmentType: user.employmentType || 'FULL_TIME',
+    monthlySalary: user.monthlySalary || '',
+    latePenaltyFlat: user.latePenaltyFlat ?? PART_TIME_DEFAULTS.latePenaltyFlat,
+    excessOffPenalty: user.excessOffPenalty ?? PART_TIME_DEFAULTS.excessOffPenalty,
+    contractStart: user.contractStart ? user.contractStart.slice(0, 10) : '',
+    contractEnd: user.contractEnd ? user.contractEnd.slice(0, 10) : '',
+});
+
+/** Siapkan field kepegawaian sebelum dikirim. Mengubah `data` langsung. */
+const applyEmploymentFields = (data) => {
+    if (data.employmentType === 'PART_TIME') {
+        data.hourlyRate = 0;
+        data.offDay = null;
+        for (const key of ['monthlySalary', 'latePenaltyFlat', 'excessOffPenalty']) {
+            data[key] = parseInt(data[key], 10) || 0;
+        }
+        return;
+    }
+    for (const key of Object.keys(PART_TIME_DEFAULTS)) {
+        if (key !== 'employmentType') delete data[key];
+    }
+};
+
+/** `draft`: nilai awal form untuk user baru (mis. disiapkan Tanya AI). */
+const UserModal = ({ isOpen, onClose, user = null, draft = null, onSuccess }) => {
     const [loading, setLoading] = useState(false);
     const [shifts, setShifts] = useState([]);
     const [suggestedId, setSuggestedId] = useState('');
@@ -19,6 +53,7 @@ const UserModal = ({ isOpen, onClose, user = null, onSuccess }) => {
         role: 'EMPLOYEE',
         shiftId: '',
         employeeId: '',
+        ...PART_TIME_DEFAULTS,
     });
 
     useEffect(() => {
@@ -59,6 +94,7 @@ const UserModal = ({ isOpen, onClose, user = null, onSuccess }) => {
                 hourlyRate: user.hourlyRate || 0,
                 offDay: user.offDay !== undefined ? user.offDay : 0,
                 department: user.department || 'BAR',
+                ...partTimeFieldsOf(user),
             });
             setSuggestedId('');
             setExistingIds([]);
@@ -74,6 +110,8 @@ const UserModal = ({ isOpen, onClose, user = null, onSuccess }) => {
                 hourlyRate: 0,
                 offDay: 0,
                 department: 'BAR',
+                ...PART_TIME_DEFAULTS,
+                ...draft,
             });
             // Auto-fetch next ID for new user
             fetchNextId('EMPLOYEE').then((nextId) => {
@@ -82,7 +120,7 @@ const UserModal = ({ isOpen, onClose, user = null, onSuccess }) => {
                 }
             });
         }
-    }, [user, isOpen]);
+    }, [user, draft, isOpen]);
 
     const handleChange = (e) => {
         const { name, value } = e.target;
@@ -127,6 +165,8 @@ const UserModal = ({ isOpen, onClose, user = null, onSuccess }) => {
                     dataToUpdate.offDay = parseInt(dataToUpdate.offDay, 10);
                 }
 
+                applyEmploymentFields(dataToUpdate);
+
                 await updateUser(user.id, dataToUpdate);
                 showSuccess('User updated successfully');
             } else {
@@ -146,6 +186,7 @@ const UserModal = ({ isOpen, onClose, user = null, onSuccess }) => {
                 if (dataToCreate.offDay !== undefined) {
                     dataToCreate.offDay = parseInt(dataToCreate.offDay, 10);
                 }
+                applyEmploymentFields(dataToCreate);
                 await createUser(dataToCreate);
                 showSuccess('User created successfully');
             }
@@ -289,15 +330,89 @@ const UserModal = ({ isOpen, onClose, user = null, onSuccess }) => {
                         )}
                     </div>
 
-                    <Input
-                        label="Hourly Rate (Gaji/Jam)"
-                        name="hourlyRate"
-                        type="number"
-                        value={formData.hourlyRate}
-                        onChange={handleChange}
-                        placeholder="0"
-                    />
+                    {formData.employmentType !== 'PART_TIME' && (
+                        <Input
+                            label="Hourly Rate (Gaji/Jam)"
+                            name="hourlyRate"
+                            type="number"
+                            value={formData.hourlyRate}
+                            onChange={handleChange}
+                            placeholder="0"
+                        />
+                    )}
                 </div>
+
+                <div>
+                    <label htmlFor="employmentType" className="block text-sm font-medium text-gray-700 dark:text-gray-300 mb-1">
+                        Status Kerja
+                    </label>
+                    <select
+                        id="employmentType"
+                        name="employmentType"
+                        value={formData.employmentType}
+                        onChange={handleChange}
+                        className="block w-full rounded-md border-gray-300 shadow-sm focus:border-primary-500 focus:ring-primary-500 sm:text-sm dark:bg-gray-700 dark:border-gray-600 dark:text-white"
+                    >
+                        <option value="FULL_TIME">Full Time</option>
+                        <option value="PART_TIME">Part Time</option>
+                    </select>
+                </div>
+
+                {formData.employmentType === 'PART_TIME' && (
+                    <div className="rounded-lg border border-teal-200 dark:border-teal-800 p-4 space-y-4">
+                        <Input
+                            label="Gaji Bulanan (Rp)"
+                            name="monthlySalary"
+                            type="number"
+                            min="1"
+                            value={formData.monthlySalary}
+                            onChange={handleChange}
+                            required
+                            placeholder="1000000"
+                        />
+                        <div className="grid grid-cols-2 gap-4">
+                            <Input
+                                label="Potongan Telat (Rp/kejadian)"
+                                name="latePenaltyFlat"
+                                type="number"
+                                min="0"
+                                value={formData.latePenaltyFlat}
+                                onChange={handleChange}
+                                required
+                            />
+                            <Input
+                                label="Potongan Lebih Libur (Rp/hari)"
+                                name="excessOffPenalty"
+                                type="number"
+                                min="0"
+                                value={formData.excessOffPenalty}
+                                onChange={handleChange}
+                                required
+                            />
+                            <Input
+                                label="Kontrak Mulai"
+                                name="contractStart"
+                                type="date"
+                                value={formData.contractStart}
+                                onChange={handleChange}
+                                required
+                            />
+                            <Input
+                                label="Kontrak Selesai"
+                                name="contractEnd"
+                                type="date"
+                                min={formData.contractStart}
+                                value={formData.contractEnd}
+                                onChange={handleChange}
+                            />
+                        </div>
+                        <p className="text-xs text-gray-500 dark:text-gray-400">
+                            Jatah libur 4 kali sebulan. Saat memperpanjang, ubah Kontrak Selesai saja supaya
+                            gaji bulan lalu tetap terhitung. Part time tidak perlu masuk roster rotasi; isi
+                            jadwalnya di Jadwal Lengkap → Ubah Shift Pegawai.
+                        </p>
+                    </div>
+                )}
 
                 <div className="flex justify-end gap-2 mt-6">
                     <Button type="button" variant="outline" onClick={onClose}>

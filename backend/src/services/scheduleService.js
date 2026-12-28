@@ -1,5 +1,6 @@
 const { AppError, ErrorCodes } = require('../utils/AppError');
 const prisma = require('../utils/database');
+const { isPartTime } = require('../utils/partTime');
 
 /**
  * Batas aman sel per permintaan bulk.
@@ -741,7 +742,14 @@ class ScheduleService {
             where: { userId },
             select: { id: true }
         });
-        if (!inRoster) return null;
+        if (!inRoster) {
+            // Part time tidak ikut rotasi: jadwalnya diisi admin per tanggal.
+            const user = await prisma.user.findUnique({
+                where: { id: userId },
+                select: { employmentType: true },
+            });
+            if (!isPartTime(user)) return null;
+        }
 
         // Gunakan WITA (UTC+8) untuk menentukan rentang "hari ini"
         const WITA_OFFSET_MS = 8 * 60 * 60 * 1000;
@@ -1138,7 +1146,8 @@ class ScheduleService {
                         select: {
                             id: true,
                             fullName: true,
-                            department: true // Ensure department is fetched
+                            department: true, // Ensure department is fetched
+                            employmentType: true
                         }
                     },
                     shift: true

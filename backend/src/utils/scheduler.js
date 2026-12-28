@@ -97,7 +97,7 @@ function initScheduler() {
     cron.schedule('0 1 1 * *', async () => {
         try {
             const users = await prisma.user.findMany({
-                where: { isActive: true, role: 'EMPLOYEE' },
+                where: { isActive: true, role: 'EMPLOYEE', employmentType: { not: 'PART_TIME' } },
                 select: { id: true, fullName: true, offDay: true },
             });
 

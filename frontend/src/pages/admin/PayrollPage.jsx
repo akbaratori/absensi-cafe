@@ -6,6 +6,32 @@ import Input from '../../components/shared/Input';
 import api from '../../services/api';
 import { toWitaDateKey, witaMonthRangeOf } from '../../utils/dateKey';
 
+const formatCurrency = (amount) => {
+    return new Intl.NumberFormat('id-ID', {
+        style: 'currency',
+        currency: 'IDR',
+        minimumFractionDigits: 0,
+    }).format(amount);
+};
+
+const isPartTime = (item) => item.employmentType === 'PART_TIME';
+
+const rateText = (item) =>
+    isPartTime(item) ? `${formatCurrency(item.monthlySalary)} / bulan` : formatCurrency(item.hourlyRate);
+
+/** Rincian gaji part time: gaji pokok, potongan, dan status SP. */
+const PartTimeDetail = ({ item }) => {
+    if (!isPartTime(item)) return null;
+    return (
+        <div className="mt-1 text-xs font-normal text-gray-500 dark:text-gray-400 space-y-0.5">
+            <p>Part Time · gaji {formatCurrency(item.baseSalary)}{item.isProrated ? ` (${item.totalWorkingDays} hari × ${formatCurrency(item.dailyRate)}, maks. gaji bulanan)` : ''}</p>
+            {item.lateDeduction > 0 && <p>Telat {item.lateCount}x: -{formatCurrency(item.lateDeduction)}</p>}
+            {item.excessOffDeduction > 0 && <p>Lebih libur {item.excessOffDays} hari: -{formatCurrency(item.excessOffDeduction)}</p>}
+            {item.warningLevel > 0 && <p className="font-semibold text-red-600 dark:text-red-400">SP {item.warningLevel}</p>}
+        </div>
+    );
+};
+
 const PayrollPage = () => {
     const [loading, setLoading] = useState(false);
     const [data, setData] = useState([]);
@@ -25,14 +51,6 @@ const PayrollPage = () => {
         } finally {
             setLoading(false);
         }
-    };
-
-    const formatCurrency = (amount) => {
-        return new Intl.NumberFormat('id-ID', {
-            style: 'currency',
-            currency: 'IDR',
-            minimumFractionDigits: 0,
-        }).format(amount);
     };
 
     return (
@@ -99,7 +117,7 @@ const PayrollPage = () => {
                                         Terlambat
                                     </th>
                                     <th className="px-6 py-3 text-left text-xs font-medium text-gray-500 dark:text-gray-400 uppercase tracking-wider">
-                                        Rate / Jam
+                                        Rate
                                     </th>
                                     <th className="px-6 py-3 text-left text-xs font-medium text-gray-500 dark:text-gray-400 uppercase tracking-wider">
                                         Estimasi Gaji
@@ -122,10 +140,11 @@ const PayrollPage = () => {
                                             {item.lateCount > 0 ? `${item.lateCount}x` : '-'}
                                         </td>
                                         <td className="px-6 py-4 whitespace-nowrap text-sm text-gray-500 dark:text-gray-400">
-                                            {formatCurrency(item.hourlyRate)}
+                                            {rateText(item)}
                                         </td>
                                         <td className="px-6 py-4 whitespace-nowrap text-sm font-bold text-green-600 dark:text-green-400">
-                                            {formatCurrency(item.baseSalary)}
+                                            {formatCurrency(isPartTime(item) ? item.netSalary : item.baseSalary)}
+                                            <PartTimeDetail item={item} />
                                         </td>
                                     </tr>
                                 ))}
@@ -140,13 +159,14 @@ const PayrollPage = () => {
                                 <div className="flex items-center justify-between">
                                     <p className="text-sm font-medium text-gray-900 dark:text-white">{item.fullName}</p>
                                     <p className="text-sm font-bold text-green-600 dark:text-green-400">
-                                        {formatCurrency(item.baseSalary)}
+                                        {formatCurrency(isPartTime(item) ? item.netSalary : item.baseSalary)}
                                     </p>
                                 </div>
+                                <PartTimeDetail item={item} />
                                 <div className="grid grid-cols-2 gap-2 text-xs text-gray-500 dark:text-gray-400">
                                     <p>Total Hari: <span className="font-medium text-gray-700 dark:text-gray-300">{item.totalWorkingDays}</span></p>
                                     <p>Total Jam: <span className="font-medium text-gray-700 dark:text-gray-300">{item.totalHours}</span></p>
-                                    <p>Rate/Jam: <span className="font-medium text-gray-700 dark:text-gray-300">{formatCurrency(item.hourlyRate)}</span></p>
+                                    <p>Rate: <span className="font-medium text-gray-700 dark:text-gray-300">{rateText(item)}</span></p>
                                     <p>Terlambat: <span className="font-medium text-red-500">{item.lateCount > 0 ? `${item.lateCount}x` : '-'}</span></p>
                                 </div>
                             </div>

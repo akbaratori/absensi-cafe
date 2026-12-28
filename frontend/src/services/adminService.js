@@ -128,6 +128,14 @@ export const deleteAllAttendance = async () => {
 };
 
 /**
+ * Pantauan pegawai part time (telat, SP, libur, kontrak). Default bulan ini.
+ */
+export const getPartTimeSummary = async (month) => {
+  const response = await api.get('/payroll/part-time', { params: { month } });
+  return response.data;
+};
+
+/**
  * Get dashboard statistics
  */
 export const getDashboardStats = async () => {

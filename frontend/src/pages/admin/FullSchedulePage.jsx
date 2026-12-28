@@ -9,6 +9,7 @@ import BackupPanel from '../../components/admin/BackupPanel';
 import JobdeskFairnessPanel from '../../components/admin/JobdeskFairnessPanel';
 import JobdeskEmployeeSummaryPanel from '../../components/admin/JobdeskEmployeeSummaryPanel';
 import EmployeeShiftEditor from '../../components/admin/EmployeeShiftEditor';
+import PartTimeScheduleTable from '../../components/admin/PartTimeScheduleTable';
 import ReplaceEmployeePanel from '../../components/admin/ReplaceEmployeePanel';
 import Modal from '../../components/shared/Modal';
 import Button from '../../components/shared/Button';
@@ -257,6 +258,7 @@ export default function FullSchedulePage() {
   const [coverageReload, setCoverageReload] = useState(0);
   // Dinaikkan setelah ganti pegawai supaya kedua panel rekap memuat ulang.
   const [recapReload, setRecapReload] = useState(0);
+  const [partTimeReload, setPartTimeReload] = useState(0);
   const [backupsByDate, setBackupsByDate] = useState(new Map());
   const [backupDate, setBackupDate]   = useState(null);
   const [showBackupPanel, setShowBackupPanel] = useState(false);
@@ -1193,6 +1195,7 @@ export default function FullSchedulePage() {
           rangeStart={visibleRange.start}
           rangeEnd={visibleRange.end}
           onSaved={() => {
+            setPartTimeReload(n => n + 1);
             if (viewMode === 'week') fetchWeek(); else fetchMonth();
             fetchOffDays(activeMonth);
           }}
@@ -1287,6 +1290,7 @@ export default function FullSchedulePage() {
         ) : (
           renderMonthView()
         )}
+        <PartTimeScheduleTable start={visibleRange.start} end={visibleRange.end} reloadKey={partTimeReload} />
       </div>
       {showBackupPanel && backupDate && (
         <BackupPanel

@@ -1,6 +1,6 @@
 const { AppError } = require('../utils/AppError');
 const prisma = require('../utils/database');
-const { loadShiftMapByNumber } = require('../utils/shiftResolver');
+const { loadShiftMapByNumber, parseShiftNumber } = require('../utils/shiftResolver');
 const { loadReplacements, ownerOnDate, inactiveDatesInWeek } = require('../utils/employeeReplacement');
 
 /**
@@ -2281,7 +2281,13 @@ class RotationService {
     }
 
     // Ambil semua shift dari DB untuk mapping shiftId -> shiftNumber (1=Pagi, 2=Siang)
-    const allShifts = await prisma.shift.findMany({ select: { id: true, name: true } });
+    const allShifts = await prisma.shift.findMany({ select: { id: true, name: true, startTime: true, endTime: true } });
+    // Shift di luar pola "Shift <n>" (mis. "Part Time Pagi") ditampilkan apa adanya.
+    const customShiftById = new Map(
+      allShifts
+        .filter((sh) => parseShiftNumber(sh.name) == null)
+        .map((sh) => [sh.id, `${sh.name} (${sh.startTime}-${sh.endTime})`]),
+    );
     // Shift 1 = shift dengan startTime paling awal, atau nama mengandung "1"/"Pagi"
     // Sort by id ascending: shift id 1 = Pagi (shift 1), id 2 = Siang (shift 2)
     allShifts.sort((a, b) => a.id - b.id);
@@ -2339,6 +2345,7 @@ class RotationService {
       return {
         date: iso,
         shiftNumber: effectiveShift,
+        shiftLabel: backup ? null : (customShiftById.get(userSched?.shiftId) || null),
         positionName: backup ? backup.positionName : originalPositionName,
         positionId: backup ? backup.positionId : (s ? s.positionId : null),
         jobdesk: jobdeskByDate.get(iso) || (backup ? (backup.fallbackJobdesk || null) : null),

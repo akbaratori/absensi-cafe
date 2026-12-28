@@ -1,9 +1,11 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { Link, useSearchParams } from 'react-router-dom';
-import { AlertTriangle, ArrowRight, CalendarClock, CalendarDays, Check, Database, History, Plus, Send, Sparkles, Trash2, X } from 'lucide-react';
+import { AlertTriangle, ArrowRight, CalendarClock, CalendarDays, Check, Database, History, Plus, Send, Sparkles, Trash2, UserPlus, X } from 'lucide-react';
 import toast from 'react-hot-toast';
 import Card from '../../components/shared/Card';
 import Button from '../../components/shared/Button';
+import UserModal from './UserModal';
+import GenerateScheduleCard from '../../components/admin/GenerateScheduleCard';
 import {
   applyProposal, askAttendance, cancelProposal, deleteConversation, getConversation, listConversations,
 } from '../../services/glmService';
@@ -14,6 +16,8 @@ const SUGGESTIONS = [
   'Siapa saja yang masuk hari ini dan jam berapa?',
   'Jadwal semua pegawai besok',
   'Siapa saja yang libur minggu ini?',
+  'Tambah pegawai baru',
+  'Buatkan jadwal bulan depan',
 ];
 
 // Batas yang sama dengan attendanceChatSchema di backend.
@@ -236,6 +240,58 @@ const SourceTable = ({ source }) => {
   );
 };
 
+const DRAFT_LABELS = { BAR: 'Bar', KITCHEN: 'Kitchen', FULL_TIME: 'Full Time', PART_TIME: 'Part Time' };
+
+// AI hanya menyiapkan draf; akun dibuat saat admin menyimpan form pengguna.
+const UserDraftCard = ({ source: { draft, warnings } }) => {
+  const [open, setOpen] = useState(false);
+  const [created, setCreated] = useState(false);
+  const rows = [
+    ['Nama', draft.fullName],
+    ['Username', draft.username],
+    ['Departemen', DRAFT_LABELS[draft.department]],
+    ['Status kerja', DRAFT_LABELS[draft.employmentType]],
+    ['Kontrak mulai', draft.contractStart && formatDate(draft.contractStart)],
+    ['Kontrak selesai', draft.contractEnd && formatDate(draft.contractEnd)],
+  ].filter(([, value]) => value);
+
+  return (
+    <div className="mt-3 border border-gray-200 dark:border-gray-700 rounded-lg p-4 text-sm">
+      <p className="font-medium text-gray-900 dark:text-white">
+        <UserPlus className="inline w-4 h-4 mr-2" />Draf pegawai baru
+      </p>
+      <dl className="mt-3 grid grid-cols-[auto_minmax(0,1fr)] gap-x-4 gap-y-1">
+        {rows.map(([label, value]) => (
+          <div key={label} className="contents">
+            <dt className="text-gray-500 dark:text-gray-400">{label}</dt>
+            <dd className="break-words text-gray-900 dark:text-gray-100">{value}</dd>
+          </div>
+        ))}
+      </dl>
+      {warnings.map((w) => (
+        <p key={w} className="mt-3 flex items-start gap-2 text-amber-700 dark:text-amber-400">
+          <AlertTriangle className="w-4 h-4 mt-0.5 flex-shrink-0" /> {w}
+        </p>
+      ))}
+      {created ? (
+        <p className="mt-3 text-green-700 dark:text-green-400">
+          Akun sudah dibuat. Lihat di <Link to="/admin/users" className="underline">Users</Link>.
+        </p>
+      ) : (
+        <>
+          <p className="mt-3 text-gray-600 dark:text-gray-400">
+            Akun belum dibuat. Isi password dan gaji di form, lalu simpan.
+          </p>
+          <Button size="sm" className="mt-3" onClick={() => setOpen(true)}>Periksa &amp; simpan</Button>
+        </>
+      )}
+      {open && (
+        <UserModal isOpen draft={draft} onClose={() => setOpen(false)} onSuccess={() => setCreated(true)} />
+      )}
+    </div>
+  );
+};
+
 // Model kadang tetap memakai **tebal** walau diminta teks biasa.
 const AnswerText = ({ text }) => (
   <p className="whitespace-pre-wrap leading-relaxed text-gray-800 dark:text-gray-200">
@@ -440,7 +496,7 @@ const AskAIPage = () => {
         <div>
           <h1 className="text-2xl font-bold text-gray-900 dark:text-white">Tanya AI</h1>
           <p className="text-gray-600 dark:text-gray-400 mt-1">
-            Tanyakan absensi dan jadwal dengan bahasa sehari-hari, atau minta jadwal diubah. Angka di tabel diambil langsung dari database, sama dengan{' '}
+            Tanyakan absensi dan jadwal dengan bahasa sehari-hari, atau minta jadwal dan pegawai baru disiapkan. Angka di tabel diambil langsung dari database, sama dengan{' '}
             <Link to="/admin/attendance-recap" className="text-primary-600 dark:text-primary-400 underline">Rekap Absensi</Link>.
           </p>
         </div>
@@ -505,15 +561,22 @@ const AskAIPage = () => {
           ) : (
             <div key={i}>
               <AnswerText text={m.content} />
-              {m.sources.map((s, j) => (s.type === 'schedule_change' ? (
-                <ProposalCard
-                  key={s.id}
-                  proposal={s}
-                  conversationId={activeId}
-                  onChange={(updated) => updateProposal(updated)}
-                  onStale={reloadConversation}
-                />
-              ) : <SourceTable key={j} source={s} />))}
+              {m.sources.map((s, j) => {
+                if (s.type === 'schedule_generate') return <GenerateScheduleCard key={j} plan={s} />;
+                if (s.type === 'user_draft') return <UserDraftCard key={j} source={s} />;
+                if (s.type === 'schedule_change') {
+                  return (
+                    <ProposalCard
+                      key={s.id}
+                      proposal={s}
+                      conversationId={activeId}
+                      onChange={(updated) => updateProposal(updated)}
+                      onStale={reloadConversation}
+                    />
+                  );
+                }
+                return <SourceTable key={j} source={s} />;
+              })}
               {m.sources.length === 0 && (
                 <p className="mt-2 text-xs text-gray-500 dark:text-gray-400">
                   Jawaban ini tidak mengambil data dari database. Jangan jadikan acuan angka.
@@ -524,7 +587,7 @@ const AskAIPage = () => {
 
           {loading && (
             <p className="flex items-center gap-2 text-sm text-gray-600 dark:text-gray-400">
-              <Sparkles className="w-4 h-4 animate-pulse" /> Membaca data…
+              <Sparkles className="w-4 h-4 animate-pulse" /> Memproses…
             </p>
           )}
           {error && (
@@ -550,6 +613,7 @@ const AskAIPage = () => {
         </form>
         <p className="mt-2 text-xs text-gray-500 dark:text-gray-400">
           Nama pegawai, data kehadiran, dan jadwal shift dikirim ke OpenRouter dan penyedia modelnya untuk dijawab. Gaji, foto, dan lokasi tidak dikirim.
+          Semua yang Anda ketik di sini ikut terkirim, jadi jangan menulis password.
           Riwayat hanya bisa dilihat oleh Anda; tabel di dalamnya adalah data saat pertanyaan dijawab.
         </p>
       </Card>
