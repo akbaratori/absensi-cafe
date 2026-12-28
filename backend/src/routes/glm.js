@@ -4,15 +4,19 @@ const glmController = require('../controllers/glmController');
 const { body } = require('express-validator');
 const { authenticate } = require('../middleware/auth');
 const { authorize } = require('../middleware/auth');
+const { aiLimiter } = require('../middleware/rateLimiter');
+const { validate, attendanceChatSchema } = require('../utils/validator');
 
 /**
  * @route   POST /api/v1/glm/chat
  * @desc    Chat with AI assistant
- * @access  Private
+ * @access  Private (Admin only)
  */
 router.post(
   '/chat',
   authenticate,
+  authorize('ADMIN'),
+  aiLimiter,
   [
     body('message')
       .trim()
@@ -22,6 +26,20 @@ router.post(
       .withMessage('Message must be between 1 and 1000 characters'),
   ],
   glmController.chat
+);
+
+/**
+ * @route   POST /api/v1/glm/attendance-chat
+ * @desc    Tanya jawab data absensi seluruh pegawai
+ * @access  Private (Admin only)
+ */
+router.post(
+  '/attendance-chat',
+  authenticate,
+  authorize('ADMIN'),
+  aiLimiter,
+  validate(attendanceChatSchema),
+  glmController.attendanceChat
 );
 
 /**
@@ -68,9 +86,9 @@ router.post(
 
 /**
  * @route   GET /api/v1/glm/health
- * @desc    Check GLM API health
- * @access  Private
+ * @desc    Check OpenRouter health
+ * @access  Private (Admin only)
  */
-router.get('/health', authenticate, glmController.healthCheck);
+router.get('/health', authenticate, authorize('ADMIN'), aiLimiter, glmController.healthCheck);
 
 module.exports = router;

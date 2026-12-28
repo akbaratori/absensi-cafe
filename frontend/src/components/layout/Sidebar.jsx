@@ -58,6 +58,11 @@ const Sidebar = ({ isOpen, onClose }) => {
       icon: CalendarRange,
     },
     {
+      name: 'Tanya AI',
+      path: '/admin/ask-ai',
+      icon: Sparkles,
+    },
+    {
       name: 'Persetujuan Cuti',
       path: '/admin/leaves',
       icon: CheckSquare,

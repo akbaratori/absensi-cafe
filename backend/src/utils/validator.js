@@ -210,6 +210,16 @@ const attendanceExportQuerySchema = Joi.object({
   department: Joi.string().trim().max(50).optional().allow('', null),
 });
 
+// Tanya AI (admin). Role dibatasi supaya klien tidak bisa menyisipkan pesan
+// `system`/`tool` palsu ke dalam percakapan.
+const attendanceChatSchema = Joi.object({
+  message: Joi.string().trim().min(1).max(1000).required(),
+  history: Joi.array().max(10).items(Joi.object({
+    role: Joi.string().valid('user', 'assistant').required(),
+    content: Joi.string().max(4000).required(),
+  })).default([]),
+});
+
 // Validation Middleware Factory
 const validate = (schema) => {
   return (req, res, next) => {
@@ -289,6 +299,7 @@ module.exports = {
   bulkDeleteUsersSchema,
   reportQuerySchema,
   attendanceRecapQuerySchema,
+  attendanceChatSchema,
   attendanceExportQuerySchema,
   validate,
   validateQuery,

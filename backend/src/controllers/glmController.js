@@ -1,15 +1,17 @@
 const glmService = require('../services/glmService');
+const attendanceAssistantService = require('../services/attendanceAssistantService');
+const { asyncHandler, successResponse } = require('../utils/response');
 const { validationResult } = require('express-validator');
 
 /**
- * GLM Controller
- * Handles all GLM AI endpoints
+ * AI Controller (via OpenRouter)
+ * Handles all AI endpoints
  */
 
 /**
  * @route   POST /api/v1/glm/chat
  * @desc    Chat with AI assistant about attendance system
- * @access  Private
+ * @access  Private (Admin)
  */
 exports.chat = async (req, res) => {
   try {
@@ -46,6 +48,17 @@ exports.chat = async (req, res) => {
     });
   }
 };
+
+/**
+ * @route   POST /api/v1/glm/attendance-chat
+ * @desc    Tanya jawab data absensi (AI membaca data lewat fungsi baca-saja)
+ * @access  Private (Admin)
+ */
+exports.attendanceChat = asyncHandler(async (req, res) => {
+  const { message, history } = req.body;
+  const result = await attendanceAssistantService.ask(message, history);
+  return successResponse(res, 200, result);
+});
 
 /**
  * @route   POST /api/v1/glm/analyze
@@ -131,12 +144,12 @@ exports.generateReport = async (req, res) => {
 
 /**
  * @route   GET /api/v1/glm/health
- * @desc    Check GLM API health status
- * @access  Private
+ * @desc    Check OpenRouter health status
+ * @access  Private (Admin)
  */
 exports.healthCheck = async (req, res) => {
   try {
-    // Simple test call to GLM API
+    // Simple test call to OpenRouter
     await glmService.chat([
       { role: 'system', content: 'You are a helpful assistant.' },
       { role: 'user', content: 'Hello' },
@@ -146,7 +159,7 @@ exports.healthCheck = async (req, res) => {
       success: true,
       data: {
         status: 'healthy',
-        model: process.env.GLM_MODEL || 'glm-4-flash',
+        model: glmService.model,
         timestamp: new Date().toISOString(),
       },
     });
@@ -155,7 +168,7 @@ exports.healthCheck = async (req, res) => {
       success: false,
       error: {
         code: 'SERVICE_UNAVAILABLE',
-        message: 'GLM API is not accessible',
+        message: 'OpenRouter is not accessible',
         details: error.message,
       },
     });

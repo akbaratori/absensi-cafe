@@ -1,14 +1,19 @@
 const axios = require('axios');
+const { AppError } = require('../utils/AppError');
 
+/**
+ * Klien AI lewat OpenRouter (https://openrouter.ai).
+ * Nama file dan route `/glm` dipertahankan dari integrasi lama.
+ */
 class GLMService {
   constructor() {
-    this.apiKey = process.env.GLM_API_KEY;
-    this.apiUrl = process.env.GLM_API_URL || 'https://open.bigmodel.cn/api/paas/v4/chat/completions';
-    this.model = process.env.GLM_MODEL || 'glm-4-flash';
+    this.apiKey = process.env.OPENROUTER_API_KEY;
+    this.apiUrl = 'https://openrouter.ai/api/v1/chat/completions';
+    this.model = process.env.OPENROUTER_MODEL || 'anthropic/claude-haiku-5.5';
   }
 
   /**
-   * Generate chat response from GLM API
+   * Generate chat response from OpenRouter
    * @param {Array} messages - Chat messages with role and content
    * @param {Object} options - Additional options (temperature, max_tokens, etc.)
    * @returns {Promise<string>} - AI response
@@ -20,6 +25,7 @@ class GLMService {
         {
           model: this.model,
           messages: messages,
+          provider: { data_collection: 'deny' },
           temperature: options.temperature || 0.7,
           top_p: options.top_p || 0.9,
           max_tokens: options.max_tokens || 2000,
@@ -36,8 +42,82 @@ class GLMService {
 
       return response.data.choices[0].message.content;
     } catch (error) {
-      console.error('GLM API Error:', error.response?.data || error.message);
-      throw new Error('Failed to get response from GLM API');
+      console.error('OpenRouter Error:', error.response?.data || error.message);
+      throw new Error('Failed to get response from OpenRouter');
+    }
+  }
+
+  /**
+   * Satu panggilan chat completion dengan dukungan function calling.
+   * Mengembalikan objek message utuh (content dan/atau tool_calls).
+   * @param {Array} messages
+   * @param {{tools?: Array, toolChoice?: 'auto'|'none', timeout?: Number}} options
+   * @returns {Promise<Object>}
+   */
+  async complete(messages, { tools, toolChoice = 'auto', timeout = 30000 } = {}) {
+    if (!this.apiKey || this.apiKey.includes('your-glm-api-key')) {
+      throw new AppError('Fitur AI belum aktif: OPENROUTER_API_KEY belum diisi di server.', 503, 'AI_NOT_CONFIGURED');
+    }
+
+    let response;
+    try {
+      response = await axios.post(
+        this.apiUrl,
+        {
+          model: this.model,
+          messages,
+          ...(tools ? { tools, tool_choice: toolChoice } : {}),
+          // Data pegawai: hanya provider yang tidak menyimpan/melatih dari prompt.
+          provider: { data_collection: 'deny' },
+          temperature: 0.1, // jawaban data harus konsisten, bukan kreatif
+          max_tokens: 4000,
+          stream: false,
+        },
+        {
+          headers: {
+            'Content-Type': 'application/json',
+            Authorization: `Bearer ${this.apiKey}`,
+          },
+          timeout,
+        }
+      );
+    } catch (error) {
+      console.error('OpenRouter Error:', error.response?.status || error.code, error.response?.data?.error || error.message);
+      if (error.code === 'ECONNABORTED' || error.code === 'ETIMEDOUT') {
+        throw new AppError('AI terlalu lama merespons. Coba lagi atau persempit periodenya.', 504, 'AI_TIMEOUT');
+      }
+      throw this.toAppError(error.response?.status);
+    }
+
+    // OpenRouter bisa membalas HTTP 200 dengan error di dalam body.
+    const choice = response.data?.choices?.[0];
+    const bodyError = response.data?.error || choice?.error;
+    if (bodyError) {
+      console.error('OpenRouter Error (body):', bodyError);
+      throw this.toAppError(Number(bodyError.code));
+    }
+    if (!choice?.message) {
+      throw new AppError('Respons AI tidak dikenali. Coba lagi nanti.', 502, 'AI_INVALID_RESPONSE');
+    }
+    return choice.message;
+  }
+
+  /**
+   * Status OpenRouter -> pesan untuk admin. 401 sengaja tidak diteruskan ke
+   * browser: interceptor frontend akan me-logout admin.
+   */
+  toAppError(status) {
+    switch (status) {
+      case 401:
+        return new AppError('OPENROUTER_API_KEY ditolak. Periksa kuncinya di server.', 503, 'AI_AUTH_FAILED');
+      case 402:
+        return new AppError('Saldo OpenRouter habis. Isi ulang di openrouter.ai/credits.', 503, 'AI_NO_CREDITS');
+      case 404:
+        return new AppError(`Model "${this.model}" tidak tersedia, atau tidak ada provider yang memenuhi syarat privasi dan function calling. Periksa OPENROUTER_MODEL.`, 503, 'AI_MODEL_UNAVAILABLE');
+      case 429:
+        return new AppError('Batas permintaan AI tercapai. Coba lagi beberapa saat lagi.', 503, 'AI_RATE_LIMITED');
+      default:
+        return new AppError('Layanan AI sedang bermasalah. Coba lagi nanti.', 502, 'AI_UNAVAILABLE');
     }
   }
 

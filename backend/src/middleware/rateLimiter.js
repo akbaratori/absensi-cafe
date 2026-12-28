@@ -55,9 +55,22 @@ const adminLimiter = rateLimit({
   },
 });
 
+// Tanya AI: tiap pertanyaan memakai kuota berbayar penyedia AI.
+const aiLimiter = rateLimit({
+  windowMs: 15 * 60 * 1000,
+  max: 40,
+  standardHeaders: true,
+  legacyHeaders: false,
+  keyGenerator: keyByUser,
+  handler: (req, res) => {
+    return errorResponse(res, 429, 'TOO_MANY_REQUESTS', 'Terlalu banyak pertanyaan ke AI. Coba lagi beberapa menit lagi.');
+  },
+});
+
 module.exports = {
   apiLimiter,
   authLimiter,
   attendanceActionLimiter,
   adminLimiter,
+  aiLimiter,
 };

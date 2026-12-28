@@ -39,4 +39,8 @@ services:
       # Kunci untuk endpoint cron /attendance/cron/daily-report
       - key: CRON_SECRET
         sync: false
-
+      # Tanya AI (OpenRouter) - set manually in Render dashboard
+      - key: OPENROUTER_API_KEY
+        sync: false
+      - key: OPENROUTER_MODEL
+        value: anthropic/claude-haiku-5.5
