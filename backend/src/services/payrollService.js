@@ -2,8 +2,11 @@ const { ErrorCodes } = require('../utils/AppError');
 const attendanceRepository = require('../repositories/attendanceRepository'); // Reuse attendance repo
 const userRepository = require('../repositories/userRepository');
 const prisma = require('../utils/database');
-const { calculateTotalHours, witaStartOf, witaEndOf } = require('../utils/attendanceHelpers');
+const { toWITA, calculateTotalHours, witaStartOf, witaEndOf } = require('../utils/attendanceHelpers');
 const latePenaltyService = require('./latePenaltyService');
+const {
+    PART_TIME, OFF_QUOTA_PER_MONTH, isPartTime, warningFromRecords, computePartTimePay, dateKey, lastDayOfMonth,
+} = require('../utils/partTime');
 
 class PayrollService {
     /**
@@ -82,6 +85,40 @@ class PayrollService {
         const lateCount = penalties.lateCount;
         const lateDeduction = penalties.totalDeduction;
 
+        if (isPartTime(user)) {
+            const pay = await this._partTimePay(user, startDate, endDate);
+            const totalDeductions = lateDeduction + pay.excessOffDeduction;
+            return {
+                userId: user.id,
+                fullName: user.fullName,
+                employeeId: user.employeeId,
+                employmentType: user.employmentType,
+                startDate,
+                endDate,
+                totalWorkingDays: pay.workedDays,
+                totalHours: parseFloat(totalHours.toFixed(2)),
+                hourlyRate: 0,
+                monthlySalary: pay.monthlySalary,
+                dailyRate: pay.dailyRate,
+                isProrated: pay.isProrated,
+                baseSalary: pay.baseSalary,
+                lateCount,
+                totalLateMinutes,
+                lateDeduction,
+                lateTierCounts: penalties.tierCounts,
+                offDays: pay.offDays,
+                excessOffDays: pay.excessOffDays,
+                excessOffDeduction: pay.excessOffDeduction,
+                warningLevel: warningFromRecords(penalties.records),
+                absentCount,
+                absentDeduction: 0,
+                totalDeductions,
+                netSalary: Math.max(0, pay.baseSalary - totalDeductions),
+                missingClockOutDays,
+                notes: pay.isProrated ? 'Belum sebulan penuh: dihitung dari hari masuk' : null,
+            };
+        }
+
         // Absent deduction: deduct 1 full shift equivalent per absent day
         const [shiftStartH, shiftStartM] = (userShift?.startTime || '08:00').split(':').map(Number);
         const [shiftEndH, shiftEndM] = shiftEndTime.split(':').map(Number);
@@ -114,6 +151,60 @@ class PayrollService {
                 ? `${missingClockOutDays} hari tanpa clock-out (diestimasi berdasarkan jam shift)`
                 : null,
         };
+    }
+
+    /** Ambil absensi periode lalu hitung gaji part time (utils/partTime.js). */
+    async _partTimePay(user, startDate, endDate) {
+        const start = String(startDate).slice(0, 10);
+        const end = String(endDate).slice(0, 10);
+        const rows = await prisma.attendance.findMany({
+            where: { userId: user.id, date: { gte: witaStartOf(start), lte: witaEndOf(end) } },
+            select: { date: true, status: true },
+        });
+        return computePartTimePay({
+            user,
+            statusByDate: Object.fromEntries(rows.map((r) => [toWITA(r.date).toISOString().slice(0, 10), r.status])),
+            start,
+            end,
+            today: toWITA(new Date()).toISOString().slice(0, 10),
+        });
+    }
+
+    /**
+     * Pantauan pegawai part time untuk dashboard admin: telat, SP, jumlah
+     * tidak masuk, dan sisa kontrak pada satu bulan.
+     */
+    async getPartTimeSummary(month) {
+        const start = `${month}-01`;
+        const end = lastDayOfMonth(month);
+        const today = toWITA(new Date()).toISOString().slice(0, 10);
+        const users = await prisma.user.findMany({
+            where: { isActive: true, employmentType: PART_TIME },
+            orderBy: { fullName: 'asc' },
+        });
+        const config = users.length ? await latePenaltyService.getPenaltyConfig() : null;
+        return Promise.all(users.map(async (user) => {
+            const [pay, penalties] = await Promise.all([
+                this._partTimePay(user, start, end),
+                latePenaltyService.computeUserLatePenalties({
+                    userId: user.id, startDate: witaStartOf(start), endDate: witaEndOf(end), config,
+                }),
+            ]);
+            const contractEnd = dateKey(user.contractEnd);
+            return {
+                userId: user.id,
+                fullName: user.fullName,
+                department: user.department,
+                lateCount: penalties.lateCount,
+                warningLevel: warningFromRecords(penalties.records),
+                offDays: pay.offDays,
+                offQuota: OFF_QUOTA_PER_MONTH,
+                contractEnd,
+                contractDaysLeft: contractEnd
+                    ? Math.round((new Date(contractEnd) - new Date(today)) / 86400000)
+                    : null,
+            };
+        }));
     }
 
     /**

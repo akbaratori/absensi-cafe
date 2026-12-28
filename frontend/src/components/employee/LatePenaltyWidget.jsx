@@ -26,6 +26,8 @@ const toMonthStr = (d) =>
 const SEVERE_EFFECTIVE_MONTH = '2026-12';
 
 const penaltyRulesText = (data, month) => {
+    // Part time: satu nominal flat per kejadian telat.
+    if (data.flatPenalty != null) return `Setiap telat: ${formatRp(data.flatPenalty)}`;
     const base = `≤30 mnt: ${formatRp(data.penaltyLow)} · >30 mnt: ${formatRp(data.penaltyHigh)}`;
     if (month < SEVERE_EFFECTIVE_MONTH || data.penaltySevere == null) return base;
     return `${base} · >1 jam dari mulai shift: ${formatRp(data.penaltySevere)}`;

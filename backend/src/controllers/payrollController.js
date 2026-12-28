@@ -1,4 +1,5 @@
 const payrollService = require('../services/payrollService');
+const { toWITA } = require('../utils/attendanceHelpers');
 const { successResponse, asyncHandler } = require('../utils/response');
 
 class PayrollController {
@@ -23,6 +24,21 @@ class PayrollController {
         }
 
         return successResponse(res, 200, result);
+    });
+
+    /**
+     * Pantauan pegawai part time
+     * GET /api/v1/payroll/part-time?month=YYYY-MM
+     */
+    getPartTimeSummary = asyncHandler(async (req, res) => {
+        const month = req.query.month || toWITA(new Date()).toISOString().slice(0, 7);
+        if (!/^\d{4}-(0[1-9]|1[0-2])$/.test(month)) {
+            const error = new Error('Format month harus YYYY-MM');
+            error.statusCode = 400;
+            error.isOperational = true;
+            throw error;
+        }
+        return successResponse(res, 200, await payrollService.getPartTimeSummary(month));
     });
 }
 

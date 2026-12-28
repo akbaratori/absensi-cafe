@@ -1,5 +1,27 @@
 const prisma = require('../utils/database');
 
+const EMPLOYMENT_SELECT = {
+  employmentType: true,
+  monthlySalary: true,
+  latePenaltyFlat: true,
+  excessOffPenalty: true,
+  contractStart: true,
+  contractEnd: true,
+};
+
+/** Kolom kepegawaian dari input admin; hanya field yang dikirim yang ditulis. */
+const employmentData = (data) => {
+  const out = {};
+  if (data.employmentType !== undefined) out.employmentType = data.employmentType;
+  for (const key of ['monthlySalary', 'latePenaltyFlat', 'excessOffPenalty']) {
+    if (data[key] !== undefined) out[key] = parseInt(data[key], 10) || 0;
+  }
+  for (const key of ['contractStart', 'contractEnd']) {
+    if (data[key] !== undefined) out[key] = data[key] ? new Date(`${data[key]}T00:00:00.000Z`) : null;
+  }
+  return out;
+};
+
 class UserRepository {
   /**
    * Find user by ID
@@ -23,6 +45,7 @@ class UserRepository {
         updatedAt: true,
         lastLoginAt: true,
         hourlyRate: true,
+        ...EMPLOYMENT_SELECT,
         offDay: true,
         department: true,
       },
@@ -93,8 +116,9 @@ class UserRepository {
         shiftId: data.shiftId ? parseInt(data.shiftId) : null,
         hourlyRate: data.hourlyRate ? parseInt(data.hourlyRate) : 0,
         employeeId: data.employeeId,
-        offDay: data.offDay !== undefined ? parseInt(data.offDay) : 0,
+        offDay: data.offDay === null ? null : data.offDay !== undefined ? parseInt(data.offDay) : 0,
         department: data.department || 'BAR',
+        ...employmentData(data),
       },
       select: {
         id: true,
@@ -106,6 +130,7 @@ class UserRepository {
         isActive: true,
         createdAt: true,
         hourlyRate: true,
+        ...EMPLOYMENT_SELECT,
         offDay: true,
       },
     });
@@ -126,6 +151,8 @@ class UserRepository {
         ...(data.shiftId !== undefined && { shiftId: data.shiftId === null || data.shiftId === '' ? null : !isNaN(parseInt(data.shiftId)) ? parseInt(data.shiftId) : null }),
         ...(data.hourlyRate !== undefined && !isNaN(parseInt(data.hourlyRate)) && { hourlyRate: parseInt(data.hourlyRate) }),
         ...(data.offDay !== undefined && !isNaN(parseInt(data.offDay)) && { offDay: parseInt(data.offDay) }),
+        ...(data.offDay === null && { offDay: null }),
+        ...employmentData(data),
         ...(data.department && { department: data.department }),
 
         ...(data.employeeId !== undefined && { employeeId: data.employeeId }),
@@ -141,6 +168,7 @@ class UserRepository {
         isActive: true,
         updatedAt: true,
         hourlyRate: true,
+        ...EMPLOYMENT_SELECT,
         offDay: true,
         department: true,
       },
@@ -303,6 +331,7 @@ class UserRepository {
           },
           isActive: true,
           hourlyRate: true,
+          ...EMPLOYMENT_SELECT,
           createdAt: true,
           lastLoginAt: true,
           offDay: true,

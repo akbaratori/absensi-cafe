@@ -12,5 +12,6 @@ router.use(authenticate, authorize('ADMIN'));
  * @access  Private (Admin)
  */
 router.get('/', payrollController.getPayrollReport);
+router.get('/part-time', payrollController.getPartTimeSummary);
 
 module.exports = router;

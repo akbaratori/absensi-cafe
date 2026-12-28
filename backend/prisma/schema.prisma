@@ -23,6 +23,13 @@ model User {
   offDay       Int?      @map("off_day")
   isActive     Boolean   @default(true) @map("is_active")
   hourlyRate   Int       @default(0) @map("hourly_rate")
+  // FULL_TIME | PART_TIME. Kolom di bawah hanya dipakai PART_TIME (utils/partTime.js).
+  employmentType   String    @default("FULL_TIME") @map("employment_type")
+  monthlySalary    Int       @default(0) @map("monthly_salary")
+  latePenaltyFlat  Int       @default(5000) @map("late_penalty_flat")
+  excessOffPenalty Int       @default(10000) @map("excess_off_penalty")
+  contractStart    DateTime? @map("contract_start") @db.Date
+  contractEnd      DateTime? @map("contract_end") @db.Date
   createdAt    DateTime  @default(now()) @map("created_at")
   updatedAt    DateTime  @updatedAt @map("updated_at")
   lastLoginAt  DateTime? @map("last_login_at")

@@ -6,6 +6,7 @@ import { formatTime } from '../../utils/formatters';
 import { BarChart, Bar, XAxis, YAxis, CartesianGrid, Tooltip, ResponsiveContainer, Cell } from 'recharts';
 import DashboardInsights from '../../components/shared/DashboardInsights';
 import ClosingTodayWidget from '../../components/admin/ClosingTodayWidget';
+import PartTimeMonitorPanel from '../../components/admin/PartTimeMonitorPanel';
 
 const AdminDashboardPage = () => {
     const [stats, setStats] = useState(null);
@@ -82,6 +83,8 @@ const AdminDashboardPage = () => {
 
             {/* Jobdesk Opening & Closing hari ini (4 staf) */}
             <ClosingTodayWidget />
+
+            <PartTimeMonitorPanel />
 
             {/* Stats Grid */}
             <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-6">

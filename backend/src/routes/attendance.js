@@ -140,6 +140,7 @@ router.get('/my-penalty', authenticate, authorize('EMPLOYEE', 'ADMIN'), asyncHan
     penaltyLow: result.config.penaltyLow,
     penaltyHigh: result.config.penaltyHigh,
     penaltySevere: result.config.penaltySevere,
+    flatPenalty: result.flatPenalty,
     totalDeduction: result.totalDeduction,
     tierCounts: result.tierCounts,
     records: result.records,
