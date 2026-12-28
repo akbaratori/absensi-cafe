@@ -26,6 +26,7 @@ const AdminDashboardPage = lazyWithRetry(() => import('./pages/admin/AdminDashbo
 const UsersPage = lazyWithRetry(() => import('./pages/admin/UsersPage'));
 const AttendanceAdminPage = lazyWithRetry(() => import('./pages/admin/AttendanceAdminPage'));
 const AttendanceRecapPage = lazyWithRetry(() => import('./pages/admin/AttendanceRecapPage'));
+const AskAIPage = lazyWithRetry(() => import('./pages/admin/AskAIPage'));
 const LeaveApprovalPage = lazyWithRetry(() => import('./pages/admin/LeaveApprovalPage'));
 const SettingsPage = lazyWithRetry(() => import('./pages/admin/SettingsPage'));
 const ShiftManagementPage = lazyWithRetry(() => import('./pages/admin/ShiftManagementPage'));
@@ -188,6 +189,15 @@ function App() {
               element={
                 <AdminRoute>
                   <AttendanceRecapPage />
+                </AdminRoute>
+              }
+            />
+
+            <Route
+              path="/admin/ask-ai"
+              element={
+                <AdminRoute>
+                  <AskAIPage />
                 </AdminRoute>
               }
             />

@@ -1,8 +1,8 @@
 import api from './api';
 
 /**
- * GLM AI Service
- * Handles all AI-powered features using GLM API
+ * AI Service
+ * Handles all AI-powered features via OpenRouter (backend)
  */
 
 /**
@@ -17,6 +17,17 @@ export const chatWithAI = async (message, history = []) => {
     history,
   });
   return response.data;
+};
+
+/**
+ * Tanya jawab data absensi (admin). Angka pada `sources` langsung dari database.
+ * @param {string} message
+ * @param {Array<{role: string, content: string}>} history
+ * @returns {Promise<{answer: string, sources: Array}>}
+ */
+export const askAttendance = async (message, history = []) => {
+  const response = await api.post('/glm/attendance-chat', { message, history });
+  return response.data.data;
 };
 
 /**
@@ -46,7 +57,7 @@ export const generateReport = async (reportData, reportType = 'monthly') => {
 };
 
 /**
- * Check GLM API health status
+ * Check AI health status
  * @returns {Promise<Object>} - Health status
  */
 export const checkHealth = async () => {
@@ -56,6 +67,7 @@ export const checkHealth = async () => {
 
 export default {
   chatWithAI,
+  askAttendance,
   analyzeAttendance,
   generateReport,
   checkHealth,
