@@ -36,6 +36,18 @@ export const getConversation = async (id) => (await api.get(`/glm/conversations/
 export const deleteConversation = async (id) => { await api.delete(`/glm/conversations/${id}`); };
 
 /**
+ * Terapkan / batalkan usulan perubahan jadwal dari Tanya AI. Server memakai
+ * salinan usulan di riwayat chat, jadi cukup kirim id-nya.
+ * @returns {Promise<Object>} usulan dengan status terbaru
+ */
+export const applyProposal = async (conversationId, proposalId) => (
+  (await api.post(`/glm/conversations/${conversationId}/proposals/${proposalId}/apply`)).data.data
+);
+export const cancelProposal = async (conversationId, proposalId) => (
+  (await api.post(`/glm/conversations/${conversationId}/proposals/${proposalId}/cancel`)).data.data
+);
+
+/**
  * Analyze attendance data using AI
  * @param {Object} attendanceData - Attendance data to analyze
  * @returns {Promise<Object>} - Analysis results
