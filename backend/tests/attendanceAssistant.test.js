@@ -8,7 +8,7 @@ jest.mock('../src/utils/database', () => ({
   $executeRawUnsafe: jest.fn().mockResolvedValue(0),
   $queryRawUnsafe: jest.fn().mockResolvedValue([{ cnt: 1, c: 1 }]),
   $disconnect: jest.fn(),
-  user: { findUnique: jest.fn(), findMany: jest.fn() },
+  user: { findUnique: jest.fn(), findMany: jest.fn(), create: jest.fn() },
   attendance: { findMany: jest.fn(), count: jest.fn() },
   leave: { findMany: jest.fn().mockResolvedValue([]) },
   publicHoliday: { findMany: jest.fn().mockResolvedValue([]) },
@@ -160,6 +160,45 @@ describe('POST /glm/attendance-chat', () => {
     expect((await request(app).post('/api/v1/glm/chat').set(...auth).send({ message: 'a' })).status).toBe(403);
     expect((await request(app).get('/api/v1/glm/health').set(...auth)).status).toBe(403);
     expect(axios.post).not.toHaveBeenCalled();
+  });
+
+  describe('draf pegawai baru', () => {
+    const draftWith = async (args) => {
+      axios.post
+        .mockResolvedValueOnce(toolCall(args, 'siapkan_pegawai_baru'))
+        .mockResolvedValueOnce(answer('Draf siap.'));
+      const res = await send({ message: 'tambah pegawai' });
+      expect(res.status).toBe(200);
+      expect(prisma.user.create).not.toHaveBeenCalled();
+      return res.body.data.sources;
+    };
+
+    it('menyiapkan draf tanpa membuat akun, dan membuang field di luar draf', async () => {
+      const [source] = await draftWith({ fullName: ' Rina  Wati ', department: 'kitchen', role: 'ADMIN', password: 'rahasia1' });
+      expect(source).toEqual({
+        type: 'user_draft',
+        draft: { fullName: 'Rina Wati', department: 'KITCHEN', employmentType: 'FULL_TIME', username: 'rina.wati' },
+        warnings: [],
+      });
+    });
+
+    it('username terpakai diganti dan nama kembar diberi peringatan', async () => {
+      prisma.user.findMany.mockResolvedValue([{ username: 'Budi', fullName: 'Budi Santoso' }]);
+      const [source] = await draftWith({ fullName: 'budi santoso', department: 'BAR', username: 'budi' });
+      expect(source.draft.username).toBe('budi2');
+      expect(source.warnings).toHaveLength(2);
+    });
+
+    it.each([
+      [{ fullName: 'Rina' }, /department/],
+      [{ department: 'BAR' }, /fullName/],
+      [{ fullName: 'Rina', department: 'BAR', username: 'a b' }, /username/],
+      [{ fullName: 'Rina', department: 'BAR', employmentType: 'PART_TIME', contractStart: '2026-02-31' }, /contractStart/],
+      [{ fullName: 'Rina', department: 'BAR', employmentType: 'PART_TIME', contractStart: '2026-03-01', contractEnd: '2026-02-01' }, /contractEnd/],
+    ])('data kurang atau salah dikembalikan ke model: %j', async (args, message) => {
+      expect(await draftWith(args)).toEqual([]);
+      expect(toolResult().error).toMatch(message);
+    });
   });
 
   describe('riwayat chat', () => {

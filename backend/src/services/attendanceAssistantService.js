@@ -15,6 +15,10 @@ const { toWITA, getPeriodRange, calculateTotalHours } = require('../utils/attend
  *
  * Yang dikirim ke penyedia AI hanya nama, departemen, dan data kehadiran.
  * JANGAN menambahkan gaji, foto, lokasi, IP, atau catatan pegawai di sini.
+ *
+ * Pegawai baru: AI hanya menyiapkan DRAF. Akun baru dibuat setelah admin
+ * memeriksa draf, mengisi password (dan gaji), lalu menyimpan lewat form
+ * pengguna biasa (POST /admin/users). Modul ini tidak pernah menulis user.
  */
 
 const MAX_TOOL_ROUNDS = 4;
@@ -60,6 +64,25 @@ const TOOLS = [
       parameters: { type: 'object', properties: FILTER_PROPERTIES, required: ['start', 'end'] },
     },
   },
+  {
+    type: 'function',
+    function: {
+      name: 'siapkan_pegawai_baru',
+      description: 'Menyiapkan draf SATU pegawai baru untuk diperiksa dan disimpan admin. Tidak membuat akun. Panggil sekali per pegawai.',
+      parameters: {
+        type: 'object',
+        properties: {
+          fullName: { type: 'string', description: 'Nama lengkap pegawai' },
+          department: { type: 'string', enum: ['BAR', 'KITCHEN'] },
+          username: { type: 'string', description: 'Hanya bila disebut admin. Kosongkan supaya dibuat otomatis dari nama.' },
+          employmentType: { type: 'string', enum: ['FULL_TIME', 'PART_TIME'], description: 'Bawaan FULL_TIME' },
+          contractStart: { type: 'string', description: 'Khusus PART_TIME: tanggal mulai kontrak, YYYY-MM-DD' },
+          contractEnd: { type: 'string', description: 'Khusus PART_TIME: tanggal selesai kontrak, YYYY-MM-DD' },
+        },
+        required: ['fullName', 'department'],
+      },
+    },
+  },
 ];
 
 const buildSystemPrompt = (today) => `Anda adalah analis data absensi untuk admin sebuah kafe.
@@ -72,6 +95,8 @@ Aturan:
 - "Jumlah masuk" = hariMasuk, yaitu semua hari yang punya catatan absensi (termasuk terlambat dan setengah hari). "tepatWaktu" tidak termasuk yang terlambat.
 - Pegawai tanpa catatan absensi belum tentu bolos: bisa libur, cuti, atau lupa absen. Jangan menyebutnya bolos.
 - Data yang tersedia hanya kehadiran. Untuk gaji, jadwal, atau pengaturan, arahkan admin ke menu terkait. Anda tidak bisa mengubah data.
+- Untuk menambah pegawai/user baru, panggil siapkan_pegawai_baru. Nama lengkap dan departemen wajib disebut admin; bila belum ada, tanyakan, jangan menebak. Fungsi ini hanya membuat draf: jangan pernah mengatakan akun sudah dibuat. Sebutkan isi drafnya, lalu minta admin menekan "Periksa & simpan" di bawah jawaban.
+- Jangan pernah meminta atau mengulang password dan gaji; keduanya diisi admin di form. Mengubah atau menghapus user dilakukan di menu Users.
 - Jawab dalam bahasa Indonesia, ringkas, sebutkan periodenya. Mulai dari jawaban atas pertanyaan, lalu temuan penting bila ada. Tabel per pegawai sudah ditampilkan otomatis di bawah jawaban, jadi jangan menyalin semua barisnya.
 - Tulis teks biasa dengan daftar "- " bila perlu. Jangan memakai tabel atau judul markdown.`;
 
@@ -241,7 +266,78 @@ async function detailAbsensi(args, today) {
   };
 }
 
-const HANDLERS = { rekap_absensi: rekapAbsensi, detail_absensi: detailAbsensi };
+const isRealDate = (value) => {
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(value)) return false;
+  const d = new Date(`${value}T00:00:00Z`);
+  return !Number.isNaN(d.getTime()) && d.toISOString().slice(0, 10) === value;
+};
+
+/** "Rina Wati" -> "rina.wati"; ditambah angka bila sudah dipakai. */
+function availableUsername(wanted, taken) {
+  let base = wanted.slice(0, 45);
+  if (base.length < 3) base = `user.${base || 'baru'}`;
+  let username = base;
+  for (let n = 2; taken.has(username.toLowerCase()); n += 1) username = `${base}${n}`;
+  return username;
+}
+
+/** Draf pegawai baru. Hanya membaca database; penyimpanan dilakukan admin. */
+async function siapkanPegawaiBaru(args) {
+  const text = (v) => String(v ?? '').replace(/\s+/g, ' ').trim();
+  const fullName = text(args.fullName);
+  if (fullName.length < 2 || fullName.length > 100) {
+    throw new ToolInputError('fullName wajib diisi, 2 sampai 100 karakter. Tanyakan kepada admin.');
+  }
+  const department = text(args.department).toUpperCase();
+  if (!['BAR', 'KITCHEN'].includes(department)) {
+    throw new ToolInputError('department harus BAR atau KITCHEN. Tanyakan kepada admin.');
+  }
+  const employmentType = text(args.employmentType).toUpperCase() || 'FULL_TIME';
+  if (!['FULL_TIME', 'PART_TIME'].includes(employmentType)) {
+    throw new ToolInputError('employmentType harus FULL_TIME atau PART_TIME.');
+  }
+  const requested = text(args.username);
+  if (requested && !/^[a-zA-Z0-9._-]{3,50}$/.test(requested)) {
+    throw new ToolInputError('username harus 3 sampai 50 karakter: huruf, angka, titik, garis bawah, atau strip.');
+  }
+
+  const draft = { fullName, department, employmentType };
+  if (employmentType === 'PART_TIME') {
+    for (const key of ['contractStart', 'contractEnd']) {
+      const value = text(args[key]);
+      if (value && !isRealDate(value)) throw new ToolInputError(`${key} bukan tanggal YYYY-MM-DD yang valid.`);
+      if (value) draft[key] = value;
+    }
+    if (draft.contractStart && draft.contractEnd && draft.contractEnd < draft.contractStart) {
+      throw new ToolInputError('contractEnd tidak boleh sebelum contractStart.');
+    }
+  }
+
+  const users = await prisma.user.findMany({ select: { username: true, fullName: true } });
+  const taken = new Set(users.map((u) => String(u.username || '').toLowerCase()));
+  const fromName = fullName.normalize('NFKD').toLowerCase()
+    .replace(/[^a-z0-9 ]/g, '').trim().replace(/ +/g, '.');
+  draft.username = availableUsername(requested || fromName, taken);
+
+  const warnings = [];
+  if (requested && draft.username !== requested) {
+    warnings.push(`Username "${requested}" sudah dipakai, diganti "${draft.username}".`);
+  }
+  if (users.some((u) => normalize(u.fullName) === normalize(fullName))) {
+    warnings.push(`Sudah ada pegawai bernama "${fullName}". Pastikan ini orang yang berbeda.`);
+  }
+
+  return {
+    source: { type: 'user_draft', draft, warnings },
+    forModel: { status: 'DRAF, akun belum dibuat', draf: draft, peringatan: warnings },
+  };
+}
+
+const HANDLERS = {
+  rekap_absensi: rekapAbsensi,
+  detail_absensi: detailAbsensi,
+  siapkan_pegawai_baru: siapkanPegawaiBaru,
+};
 
 async function runTool(call, today) {
   const handler = Object.prototype.hasOwnProperty.call(HANDLERS, call.function?.name)
