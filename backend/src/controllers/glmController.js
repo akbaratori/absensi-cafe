@@ -1,5 +1,6 @@
 const glmService = require('../services/glmService');
-const attendanceAssistantService = require('../services/attendanceAssistantService');
+const aiConversationService = require('../services/aiConversationService');
+const { AppError } = require('../utils/AppError');
 const { asyncHandler, successResponse } = require('../utils/response');
 const { validationResult } = require('express-validator');
 
@@ -55,9 +56,33 @@ exports.chat = async (req, res) => {
  * @access  Private (Admin)
  */
 exports.attendanceChat = asyncHandler(async (req, res) => {
-  const { message, history } = req.body;
-  const result = await attendanceAssistantService.ask(message, history);
+  const { message, conversationId } = req.body;
+  const result = await aiConversationService.ask(req.user.id, message, conversationId);
   return successResponse(res, 200, result);
+});
+
+const parseConversationId = (req) => {
+  const id = Number(req.params.id);
+  if (!Number.isInteger(id) || id <= 0) {
+    throw new AppError('ID percakapan tidak valid.', 400, 'VALIDATION_ERROR');
+  }
+  return id;
+};
+
+/** GET /api/v1/glm/conversations — riwayat chat milik admin yang login */
+exports.listConversations = asyncHandler(async (req, res) => (
+  successResponse(res, 200, await aiConversationService.list(req.user.id))
+));
+
+/** GET /api/v1/glm/conversations/:id */
+exports.getConversation = asyncHandler(async (req, res) => (
+  successResponse(res, 200, await aiConversationService.get(req.user.id, parseConversationId(req)))
+));
+
+/** DELETE /api/v1/glm/conversations/:id */
+exports.deleteConversation = asyncHandler(async (req, res) => {
+  await aiConversationService.remove(req.user.id, parseConversationId(req));
+  return successResponse(res, 200, null, 'Percakapan dihapus.');
 });
 
 /**

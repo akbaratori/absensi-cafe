@@ -47,6 +47,7 @@ model User {
   kitchenJobdeskLogs   KitchenJobdeskLog[]
   replacementsAsOld EmployeeReplacement[] @relation("ReplacementOldUser")
   replacementsAsNew EmployeeReplacement[] @relation("ReplacementNewUser")
+  aiConversations   AiConversation[]
 
   @@index([username])
   @@index([isActive])
@@ -524,4 +525,34 @@ model KitchenJobdeskLog {
   @@index([date])
   @@index([userId, date])
   @@map("kitchen_jobdesk_logs")
+}
+
+// Riwayat chat halaman Tanya AI (per admin).
+model AiConversation {
+  id        Int      @id @default(autoincrement())
+  userId    Int      @map("user_id")
+  title     String
+  createdAt DateTime @default(now()) @map("created_at")
+  updatedAt DateTime @updatedAt @map("updated_at")
+
+  user     User        @relation(fields: [userId], references: [id], onDelete: Cascade)
+  messages AiMessage[]
+
+  @@index([userId, updatedAt])
+  @@map("ai_conversations")
+}
+
+// `sources` = JSON tabel data yang tampil saat dijawab (potret waktu itu).
+model AiMessage {
+  id             Int      @id @default(autoincrement())
+  conversationId Int      @map("conversation_id")
+  role           String
+  content        String   @db.Text
+  sources        String?  @db.LongText
+  createdAt      DateTime @default(now()) @map("created_at")
+
+  conversation AiConversation @relation(fields: [conversationId], references: [id], onDelete: Cascade)
+
+  @@index([conversationId])
+  @@map("ai_messages")
 }

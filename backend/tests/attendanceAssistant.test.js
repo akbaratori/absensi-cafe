@@ -13,6 +13,7 @@ jest.mock('../src/utils/database', () => ({
   leave: { findMany: jest.fn().mockResolvedValue([]) },
   publicHoliday: { findMany: jest.fn().mockResolvedValue([]) },
   shift: { findMany: jest.fn().mockResolvedValue([]) },
+  aiConversation: { findMany: jest.fn(), findFirst: jest.fn(), create: jest.fn(), update: jest.fn(), deleteMany: jest.fn() },
   systemConfig: { findFirst: jest.fn().mockResolvedValue(null), findMany: jest.fn().mockResolvedValue([]) },
 }));
 
@@ -53,6 +54,8 @@ beforeEach(() => {
   axios.post.mockReset();
   glmService.apiKey = 'test-key';
   prisma.user.findMany.mockResolvedValue(USERS);
+  Object.values(prisma.aiConversation).forEach((fn) => fn.mockReset());
+  prisma.aiConversation.create.mockResolvedValue({ id: 77 });
   prisma.attendance.count.mockResolvedValue(4);
   prisma.attendance.findMany.mockReset().mockResolvedValue([
     rec(1, '2025-12-01', 'PRESENT'),
@@ -69,9 +72,9 @@ describe('POST /glm/attendance-chat', () => {
     expect(axios.post).not.toHaveBeenCalled();
   });
 
-  it('menolak pesan kosong dan role system pada history', async () => {
+  it('menolak pesan kosong dan conversationId ngawur', async () => {
     expect((await send({ message: '  ' })).status).toBe(400);
-    expect((await send({ message: 'a', history: [{ role: 'system', content: 'x' }] })).status).toBe(400);
+    expect((await send({ message: 'a', conversationId: 'abc' })).status).toBe(400);
   });
 
   it('mengirim angka rekap ke model dan ke UI', async () => {
@@ -157,6 +160,64 @@ describe('POST /glm/attendance-chat', () => {
     expect((await request(app).post('/api/v1/glm/chat').set(...auth).send({ message: 'a' })).status).toBe(403);
     expect((await request(app).get('/api/v1/glm/health').set(...auth)).status).toBe(403);
     expect(axios.post).not.toHaveBeenCalled();
+  });
+
+  describe('riwayat chat', () => {
+    const call = (method, path, role = 'ADMIN') => {
+      prisma.user.findUnique.mockResolvedValue({ id: 9, role, isActive: true });
+      return request(app)[method](`/api/v1/glm/conversations${path}`).set('Authorization', `Bearer ${token(role)}`);
+    };
+
+    it('menyimpan percakapan baru milik admin yang login', async () => {
+      axios.post.mockResolvedValueOnce(answer('halo juga'));
+      const res = await send({ message: 'halo' });
+      expect(res.body.data).toMatchObject({ conversationId: 77, saved: true });
+      const { data } = prisma.aiConversation.create.mock.calls[0][0];
+      expect(data).toMatchObject({ userId: 9, title: 'halo' });
+      expect(data.messages.create.map((m) => [m.role, m.content])).toEqual([['user', 'halo'], ['assistant', 'halo juga']]);
+    });
+
+    it('melanjutkan percakapan dengan konteks dari database, urut lama ke baru', async () => {
+      prisma.aiConversation.findFirst.mockResolvedValue({ messages: [{ role: 'assistant', content: 'j1' }, { role: 'user', content: 't1' }] });
+      axios.post.mockResolvedValueOnce(answer('j2'));
+      const res = await send({ message: 't2', conversationId: 5 });
+      expect(prisma.aiConversation.findFirst.mock.calls[0][0].where).toEqual({ id: 5, userId: 9 });
+      expect(axios.post.mock.calls[0][1].messages.slice(1).map((m) => m.content)).toEqual(['t1', 'j1', 't2']);
+      expect(prisma.aiConversation.update.mock.calls[0][0].where).toEqual({ id: 5 });
+      expect(res.body.data.conversationId).toBe(5);
+    });
+
+    it('percakapan admin lain -> 404 tanpa memanggil AI', async () => {
+      prisma.aiConversation.findFirst.mockResolvedValue(null);
+      prisma.aiConversation.deleteMany.mockResolvedValue({ count: 0 });
+      expect((await send({ message: 'a', conversationId: 5 })).status).toBe(404);
+      expect((await call('get', '/5')).status).toBe(404);
+      expect((await call('delete', '/5')).status).toBe(404);
+      expect(prisma.aiConversation.deleteMany.mock.calls[0][0].where).toEqual({ id: 5, userId: 9 });
+      expect(axios.post).not.toHaveBeenCalled();
+    });
+
+    it('gagal menyimpan tidak menghilangkan jawaban; gagal menjawab tidak disimpan', async () => {
+      prisma.aiConversation.create.mockRejectedValueOnce(new Error('db'));
+      axios.post.mockResolvedValueOnce(answer('ok'));
+      const res = await send({ message: 'a' });
+      expect(res.body.data).toMatchObject({ answer: 'ok', saved: false, conversationId: null });
+      prisma.aiConversation.create.mockClear();
+      axios.post.mockRejectedValueOnce({ response: { status: 402 } });
+      await send({ message: 'a' });
+      expect(prisma.aiConversation.create).not.toHaveBeenCalled();
+    });
+
+    it('daftar, buka, dan validasi; pegawai biasa ditolak', async () => {
+      prisma.aiConversation.findMany.mockResolvedValue([{ id: 5, title: 't' }]);
+      prisma.aiConversation.findFirst.mockResolvedValue({ id: 5, title: 't', messages: [{ role: 'user', content: 'a', sources: null }, { role: 'assistant', content: 'b', sources: '[{"type":"recap"}]' }] });
+      expect((await call('get', '')).body.data).toHaveLength(1);
+      expect(prisma.aiConversation.findMany.mock.calls[0][0].where).toEqual({ userId: 9 });
+      expect((await call('get', '/5')).body.data.messages.map((m) => m.sources)).toEqual([[], [{ type: 'recap' }]]);
+      expect((await call('get', '/abc')).status).toBe(400);
+      expect((await call('get', '', 'EMPLOYEE')).status).toBe(403);
+      expect((await call('delete', '/5', 'EMPLOYEE')).status).toBe(403);
+    });
   });
 
   it('kunci kosong / ditolak -> 503, bukan 401 yang me-logout admin', async () => {
