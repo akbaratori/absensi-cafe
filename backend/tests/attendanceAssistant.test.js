@@ -145,6 +145,9 @@ describe('POST /glm/attendance-chat', () => {
     const [url, body] = axios.post.mock.calls[0];
     expect(url).toBe('https://openrouter.ai/api/v1/chat/completions');
     expect(body.provider).toEqual({ data_collection: 'deny' });
+    expect(body.tools.map((t) => t.function.name)).toEqual(expect.arrayContaining([
+      'rekap_absensi', 'siapkan_pegawai_baru', 'usulkan_perubahan_jadwal', 'siapkan_jadwal_bulanan',
+    ]));
   });
 
   it('saldo habis, termasuk error di dalam HTTP 200, dilaporkan jelas', async () => {

@@ -3,8 +3,9 @@ const glmService = require('./glmService');
 const attendanceService = require('./attendanceService');
 const { AppError } = require('../utils/AppError');
 const { toWITA, getPeriodRange, calculateTotalHours } = require('../utils/attendanceHelpers');
-const { ToolInputError, resolveEmployee } = require('./aiToolHelpers');
+const { ToolInputError, normalize, resolveEmployee } = require('./aiToolHelpers');
 const scheduleTools = require('./scheduleAssistantTools');
+const generationTool = require('./scheduleGenerationTool');
 
 /**
  * Asisten AI "Tanya AI" untuk admin.
@@ -90,7 +91,7 @@ const TOOLS = [
   },
 ];
 
-const ALL_TOOLS = [...TOOLS, ...scheduleTools.TOOLS];
+const ALL_TOOLS = [...TOOLS, ...scheduleTools.TOOLS, ...generationTool.TOOLS];
 
 const describeShifts = (shiftsById) => {
   if (shiftsById.size === 0) return '- (belum ada shift di database)';
@@ -110,6 +111,12 @@ Aturan:
 - "Jumlah masuk" = hariMasuk, yaitu semua hari yang punya catatan absensi (termasuk terlambat dan setengah hari). "tepatWaktu" tidak termasuk yang terlambat.
 - Pegawai tanpa catatan absensi belum tentu bolos: bisa libur, cuti, atau lupa absen. Jangan menyebutnya bolos.
 - Anda bisa membaca kehadiran dan jadwal shift. Untuk gaji atau pengaturan lain, arahkan admin ke menu terkait.
+
+Membuat jadwal bulanan:
+- Bila admin minta dibuatkan atau digenerate jadwal satu bulan, panggil siapkan_jadwal_bulanan, bukan usulkan_perubahan_jadwal. Bulan yang disebut tanpa tahun, dan "bulan depan", berarti yang terdekat ke depan. Bila bulannya tidak disebut, tanyakan.
+- Fungsi itu hanya menyiapkan rencana. Jangan pernah bilang jadwal sudah dibuat. Pembagian shift ditentukan rotasi roster; jangan menyusun pembagian sendiri.
+- Sampaikan peringatan yang penting, lalu minta admin memeriksa dan menekan "Generate jadwal". Pembagian per minggu sudah tampil di kartu, jangan disalin semua.
+- Penyesuaian untuk orang atau tanggal tertentu dilakukan setelah jadwal dibuat, lewat usulkan_perubahan_jadwal.
 
 Menambah pegawai:
 - Untuk menambah pegawai/user baru, panggil siapkan_pegawai_baru. Nama lengkap dan departemen wajib disebut admin; bila belum ada, tanyakan, jangan menebak. Fungsi ini hanya membuat draf: jangan pernah mengatakan akun sudah dibuat. Sebutkan isi drafnya, lalu minta admin menekan "Periksa & simpan" di bawah jawaban.
@@ -336,6 +343,7 @@ const HANDLERS = {
   detail_absensi: (args, ctx) => detailAbsensi(args, ctx.today),
   siapkan_pegawai_baru: siapkanPegawaiBaru,
   ...scheduleTools.HANDLERS,
+  ...generationTool.HANDLERS,
 };
 
 async function runTool(call, ctx) {

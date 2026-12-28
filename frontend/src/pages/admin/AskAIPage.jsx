@@ -5,6 +5,7 @@ import toast from 'react-hot-toast';
 import Card from '../../components/shared/Card';
 import Button from '../../components/shared/Button';
 import UserModal from './UserModal';
+import GenerateScheduleCard from '../../components/admin/GenerateScheduleCard';
 import {
   applyProposal, askAttendance, cancelProposal, deleteConversation, getConversation, listConversations,
 } from '../../services/glmService';
@@ -16,6 +17,7 @@ const SUGGESTIONS = [
   'Jadwal semua pegawai besok',
   'Siapa saja yang libur minggu ini?',
   'Tambah pegawai baru',
+  'Buatkan jadwal bulan depan',
 ];
 
 // Batas yang sama dengan attendanceChatSchema di backend.
@@ -560,6 +562,7 @@ const AskAIPage = () => {
             <div key={i}>
               <AnswerText text={m.content} />
               {m.sources.map((s, j) => {
+                if (s.type === 'schedule_generate') return <GenerateScheduleCard key={j} plan={s} />;
                 if (s.type === 'user_draft') return <UserDraftCard key={j} source={s} />;
                 if (s.type === 'schedule_change') {
                   return (
