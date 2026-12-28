@@ -3,17 +3,22 @@ const glmService = require('./glmService');
 const attendanceService = require('./attendanceService');
 const { AppError } = require('../utils/AppError');
 const { toWITA, getPeriodRange, calculateTotalHours } = require('../utils/attendanceHelpers');
+const { ToolInputError, resolveEmployee } = require('./aiToolHelpers');
+const scheduleTools = require('./scheduleAssistantTools');
 
 /**
  * Asisten AI "Tanya AI" untuk admin.
  *
  * Model TIDAK menghitung apa pun: ia hanya memilih data mana yang dibutuhkan
- * (function calling), lalu server menjalankan fungsi baca-saja di bawah.
- * Angkanya berasal dari `attendanceService.getRecap()`, sumber yang sama dengan
- * halaman Rekap Absensi. Hasil mentahnya ikut dikirim ke UI sebagai `sources`
- * supaya admin bisa mencocokkan jawaban AI dengan data asli.
+ * (function calling), lalu server menjalankan fungsi di bawah dan di
+ * scheduleAssistantTools.js. Angkanya berasal dari `attendanceService.getRecap()`,
+ * sumber yang sama dengan halaman Rekap Absensi. Hasil mentahnya ikut dikirim ke
+ * UI sebagai `sources` supaya admin bisa mencocokkan jawaban AI dengan data asli.
  *
- * Yang dikirim ke penyedia AI hanya nama, departemen, dan data kehadiran.
+ * Model tidak bisa menulis ke database. Perubahan jadwal hanya berupa usulan
+ * yang diterapkan admin sendiri (aiConversationService.applyProposal).
+ *
+ * Yang dikirim ke penyedia AI hanya nama, departemen, data kehadiran, dan jadwal shift.
  * JANGAN menambahkan gaji, foto, lokasi, IP, atau catatan pegawai di sini.
  *
  * Pegawai baru: AI hanya menyiapkan DRAF. Akun baru dibuat setelah admin
@@ -85,8 +90,18 @@ const TOOLS = [
   },
 ];
 
-const buildSystemPrompt = (today) => `Anda adalah analis data absensi untuk admin sebuah kafe.
+const ALL_TOOLS = [...TOOLS, ...scheduleTools.TOOLS];
+
+const describeShifts = (shiftsById) => {
+  if (shiftsById.size === 0) return '- (belum ada shift di database)';
+  return [...shiftsById.values()].map((s) => `- ID ${s.id}: ${s.name}, ${s.startTime}–${s.endTime}`).join('\n');
+};
+
+const buildSystemPrompt = (today, shiftsById) => `Anda adalah asisten admin sebuah kafe untuk data absensi dan jadwal shift.
 Hari ini ${dayName(today)}, ${today} (WITA).
+
+Daftar shift:
+${describeShifts(shiftsById)}
 
 Aturan:
 - Untuk setiap pertanyaan tentang data, SELALU panggil fungsi, termasuk pertanyaan lanjutan. Jangan mengambil angka dari ingatan atau dari jawaban sebelumnya.
@@ -94,39 +109,22 @@ Aturan:
 - "Bulan ini" berarti tanggal 1 sampai hari ini. Nama bulan tanpa tahun berarti bulan itu yang paling baru dan sudah berjalan.
 - "Jumlah masuk" = hariMasuk, yaitu semua hari yang punya catatan absensi (termasuk terlambat dan setengah hari). "tepatWaktu" tidak termasuk yang terlambat.
 - Pegawai tanpa catatan absensi belum tentu bolos: bisa libur, cuti, atau lupa absen. Jangan menyebutnya bolos.
-- Data yang tersedia hanya kehadiran. Untuk gaji, jadwal, atau pengaturan, arahkan admin ke menu terkait. Anda tidak bisa mengubah data.
+- Anda bisa membaca kehadiran dan jadwal shift. Untuk gaji atau pengaturan lain, arahkan admin ke menu terkait.
+
+Menambah pegawai:
 - Untuk menambah pegawai/user baru, panggil siapkan_pegawai_baru. Nama lengkap dan departemen wajib disebut admin; bila belum ada, tanyakan, jangan menebak. Fungsi ini hanya membuat draf: jangan pernah mengatakan akun sudah dibuat. Sebutkan isi drafnya, lalu minta admin menekan "Periksa & simpan" di bawah jawaban.
 - Jangan pernah meminta atau mengulang password dan gaji; keduanya diisi admin di form. Mengubah atau menghapus user dilakukan di menu Users.
+
+Mengubah jadwal:
+- Bila admin meminta jadwal diubah (ganti shift, liburkan, masukkan kerja, tukar jadwal), panggil usulkan_perubahan_jadwal. Fungsi itu hanya menyiapkan usulan; jadwal baru tersimpan setelah admin menekan "Terapkan" pada kartu usulan. Jangan pernah bilang jadwal sudah diubah atau disimpan.
+- Gabungkan semua perubahan dari satu permintaan ke dalam SATU panggilan usulkan_perubahan_jadwal.
+- Untuk menukar jadwal dua pegawai, panggil lihat_jadwal dulu untuk tanggal itu, lalu usulkan dua item: masing-masing mendapat jadwal yang lain.
+- Pakai shiftId dari daftar shift di atas. "Pagi" dan "siang" mengacu pada nama shift. Bila shift yang dimaksud tidak jelas, tanyakan dulu, jangan menebak.
+- "Besok", "lusa", dan nama hari dihitung dari hari ini. Hari tanpa keterangan minggu berarti yang terdekat ke depan.
+- Bila fungsi mengembalikan error (nama tidak ditemukan, ambigu, tanggal tidak valid), sampaikan ke admin dan minta kejelasan.
+- Setelah usulan siap, tulis ringkas apa yang akan berubah lalu minta admin memeriksa dan menekan "Terapkan".
 - Jawab dalam bahasa Indonesia, ringkas, sebutkan periodenya. Mulai dari jawaban atas pertanyaan, lalu temuan penting bila ada. Tabel per pegawai sudah ditampilkan otomatis di bawah jawaban, jadi jangan menyalin semua barisnya.
 - Tulis teks biasa dengan daftar "- " bila perlu. Jangan memakai tabel atau judul markdown.`;
-
-/** Kesalahan argumen dari model: dikembalikan ke model supaya ia memperbaiki. */
-class ToolInputError extends Error {}
-
-const normalize = (s) => String(s || '').toLowerCase().replace(/\s+/g, ' ').trim();
-
-async function resolveEmployee(name) {
-  const wanted = normalize(name);
-  if (!wanted) return null;
-
-  // Dicocokkan di JS, bukan `contains`: collation TiDB bisa case-sensitive.
-  const users = await prisma.user.findMany({
-    select: { id: true, fullName: true, department: true },
-    orderBy: { fullName: 'asc' },
-  });
-  const exact = users.filter((u) => normalize(u.fullName) === wanted);
-  const words = wanted.split(' ');
-  const matches = exact.length
-    ? exact
-    : users.filter((u) => words.every((w) => normalize(u.fullName).includes(w)));
-
-  if (matches.length === 1) return matches[0];
-  if (matches.length === 0) {
-    throw new ToolInputError(`Tidak ada pegawai bernama "${name}". Beri tahu admin dan minta ejaan yang benar.`);
-  }
-  const names = matches.slice(0, 10).map((u) => `${u.fullName} (${u.department})`).join(', ');
-  throw new ToolInputError(`Nama "${name}" cocok dengan beberapa pegawai: ${names}. Tanyakan kepada admin yang mana.`);
-}
 
 /** Periode + filter dari argumen model; tanggal akhir dipotong ke hari ini. */
 async function resolveFilters(args, today) {
@@ -334,12 +332,13 @@ async function siapkanPegawaiBaru(args) {
 }
 
 const HANDLERS = {
-  rekap_absensi: rekapAbsensi,
-  detail_absensi: detailAbsensi,
+  rekap_absensi: (args, ctx) => rekapAbsensi(args, ctx.today),
+  detail_absensi: (args, ctx) => detailAbsensi(args, ctx.today),
   siapkan_pegawai_baru: siapkanPegawaiBaru,
+  ...scheduleTools.HANDLERS,
 };
 
-async function runTool(call, today) {
+async function runTool(call, ctx) {
   const handler = Object.prototype.hasOwnProperty.call(HANDLERS, call.function?.name)
     ? HANDLERS[call.function.name]
     : null;
@@ -352,7 +351,7 @@ async function runTool(call, today) {
     return { forModel: { error: 'Argumen bukan JSON yang valid.' } };
   }
   try {
-    return await handler(args || {}, today);
+    return await handler(args || {}, ctx);
   } catch (err) {
     // Hanya kesalahan input yang boleh dibaca model. Error DB dll. diteruskan
     // supaya admin melihat kegagalan, bukan jawaban yang terdengar meyakinkan.
@@ -371,8 +370,10 @@ async function runTool(call, today) {
 async function ask(question, history = []) {
   const deadline = Date.now() + TOTAL_BUDGET_MS;
   const today = witaDate(new Date());
+  const shiftsById = await scheduleTools.loadShifts();
+  const ctx = { today, shiftsById };
   const messages = [
-    { role: 'system', content: buildSystemPrompt(today) },
+    { role: 'system', content: buildSystemPrompt(today, shiftsById) },
     ...history,
     { role: 'user', content: question },
   ];
@@ -386,7 +387,7 @@ async function ask(question, history = []) {
     // Putaran terakhir: model harus menjawab dengan data yang ada. `tools` tetap
     // dikirim karena wajib ada selama percakapan memuat tool_calls.
     const message = await glmService.complete(messages, {
-      tools: TOOLS,
+      tools: ALL_TOOLS,
       toolChoice: round < MAX_TOOL_ROUNDS ? 'auto' : 'none',
       timeout: remaining,
     });
@@ -400,7 +401,12 @@ async function ask(question, history = []) {
 
     messages.push({ ...message, role: 'assistant', content: message.content || '' });
     for (const call of calls) {
-      const { source, forModel } = await runTool(call, today);
+      const { source, forModel } = await runTool(call, ctx);
+      if (source?.type === 'schedule_change') {
+        // Satu jawaban = paling banyak satu usulan: usulan revisi menggantikan yang lama.
+        const old = sources.findIndex((s) => s.type === 'schedule_change');
+        if (old !== -1) sources.splice(old, 1);
+      }
       if (source && !sources.some((s) => JSON.stringify(s) === JSON.stringify(source))) sources.push(source);
       messages.push({ role: 'tool', tool_call_id: call.id, content: JSON.stringify(forModel) });
     }

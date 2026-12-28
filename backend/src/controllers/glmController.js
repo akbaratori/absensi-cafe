@@ -85,6 +85,33 @@ exports.deleteConversation = asyncHandler(async (req, res) => {
   return successResponse(res, 200, null, 'Percakapan dihapus.');
 });
 
+const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+const parseProposalId = (req) => {
+  if (!UUID_RE.test(String(req.params.proposalId || ''))) {
+    throw new AppError('ID usulan tidak valid.', 400, 'VALIDATION_ERROR');
+  }
+  return req.params.proposalId.toLowerCase();
+};
+
+/** POST /api/v1/glm/conversations/:id/proposals/:proposalId/apply */
+exports.applyProposal = asyncHandler(async (req, res) => {
+  const proposal = await aiConversationService.applyProposal(req.user.id, parseConversationId(req), parseProposalId(req));
+  const message = proposal.status === 'applied'
+    ? `${proposal.saved} perubahan jadwal disimpan.`
+    : `${proposal.saved} perubahan disimpan, ${proposal.failed.length} gagal.`;
+  return successResponse(res, 200, proposal, message);
+});
+
+/** POST /api/v1/glm/conversations/:id/proposals/:proposalId/cancel */
+exports.cancelProposal = asyncHandler(async (req, res) => (
+  successResponse(
+    res,
+    200,
+    await aiConversationService.cancelProposal(req.user.id, parseConversationId(req), parseProposalId(req)),
+    'Usulan dibatalkan.',
+  )
+));
+
 /**
  * @route   POST /api/v1/glm/analyze
  * @desc    Analyze attendance patterns using AI

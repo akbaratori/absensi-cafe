@@ -1,17 +1,20 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { Link, useSearchParams } from 'react-router-dom';
-import { AlertTriangle, Database, History, Plus, Send, Sparkles, Trash2, UserPlus } from 'lucide-react';
+import { AlertTriangle, ArrowRight, CalendarClock, CalendarDays, Check, Database, History, Plus, Send, Sparkles, Trash2, UserPlus, X } from 'lucide-react';
 import toast from 'react-hot-toast';
 import Card from '../../components/shared/Card';
 import Button from '../../components/shared/Button';
 import UserModal from './UserModal';
-import { askAttendance, deleteConversation, getConversation, listConversations } from '../../services/glmService';
+import {
+  applyProposal, askAttendance, cancelProposal, deleteConversation, getConversation, listConversations,
+} from '../../services/glmService';
 
 const SUGGESTIONS = [
   'Rekap absen bulan ini: jumlah masuk, terlambat, dan tidak hadir',
   'Siapa yang paling sering terlambat bulan ini?',
-  'Bandingkan keterlambatan bulan ini dengan bulan lalu',
   'Siapa saja yang masuk hari ini dan jam berapa?',
+  'Jadwal semua pegawai besok',
+  'Siapa saja yang libur minggu ini?',
   'Tambah pegawai baru',
 ];
 
@@ -88,7 +91,136 @@ const DetailTable = ({ source }) => (
   </table>
 );
 
+const ScheduleTable = ({ source }) => (
+  <table className="w-full text-sm">
+    <thead className="sticky top-0 bg-gray-50 dark:bg-gray-700 text-gray-600 dark:text-gray-300">
+      <tr>{['Tanggal', 'Pegawai', 'Departemen', 'Jadwal'].map((label) => <th key={label} className={`${TH} text-left`}>{label}</th>)}</tr>
+    </thead>
+    <tbody className="divide-y divide-gray-100 dark:divide-gray-700 text-gray-700 dark:text-gray-300">
+      {source.rows.map((r, i) => (
+        <tr key={i}>
+          <td className={TD}>{r.hari}, {formatDate(r.tanggal)}</td>
+          <td className={TD}>{r.nama}</td>
+          <td className={TD}>{r.departemen}</td>
+          <td className={TD}>{r.jadwal}</td>
+        </tr>
+      ))}
+    </tbody>
+  </table>
+);
+
+const PROPOSAL_STATUS = {
+  applying: 'Sedang diterapkan…',
+  cancelled: 'Dibatalkan. Jadwal tidak diubah.',
+};
+
+/**
+ * Usulan perubahan jadwal dari AI. Jadwal baru tersimpan hanya lewat tombol
+ * Terapkan di sini; server memeriksa ulang bahwa jadwalnya belum berubah.
+ */
+const ProposalCard = ({ proposal, conversationId, onChange, onStale }) => {
+  const [working, setWorking] = useState(null); // 'apply' | 'cancel'
+  const count = proposal.changes.length;
+  const pending = proposal.status === 'pending';
+
+  const run = async (action) => {
+    if (!conversationId) return;
+    setWorking(action);
+    try {
+      const updated = action === 'apply'
+        ? await applyProposal(conversationId, proposal.id)
+        : await cancelProposal(conversationId, proposal.id);
+      onChange(updated);
+      if (action === 'apply') {
+        if (updated.status === 'applied') toast.success(`${num(updated.saved)} perubahan jadwal disimpan.`);
+        else toast.error(`${num(updated.saved)} perubahan disimpan, ${num(updated.failed.length)} gagal.`);
+      }
+    } catch (err) {
+      toast.error(errorMessage(err));
+      // Status di layar sudah usang (diproses di tab lain): ambil yang terbaru.
+      if (['PROPOSAL_CLOSED', 'PROPOSAL_BUSY'].includes(err.response?.data?.error?.code)) onStale();
+    } finally {
+      setWorking(null);
+    }
+  };
+
+  return (
+    <div className="mt-3 border border-primary-200 dark:border-primary-800 rounded-lg overflow-hidden">
+      <p className="flex items-center gap-2 px-3 py-2 text-sm font-medium text-gray-900 dark:text-white bg-primary-50 dark:bg-primary-900/20">
+        <CalendarClock className="w-4 h-4" /> Usulan perubahan jadwal ({num(count)})
+      </p>
+      {/* Daftar, bukan tabel: kolom "menjadi" harus selalu terlihat, juga di HP. */}
+      <ul className="max-h-80 overflow-y-auto border-t border-primary-200 dark:border-primary-800 divide-y divide-gray-100 dark:divide-gray-700 text-sm">
+        {proposal.changes.map((c) => (
+          <li key={`${c.userId}-${c.tanggal}`} className="px-3 py-2">
+            <p className="text-gray-900 dark:text-white">
+              <span className="font-medium">{c.nama}</span>
+              <span className="text-gray-600 dark:text-gray-400">, {c.hari} {formatDate(c.tanggal)}</span>
+            </p>
+            <p className="mt-0.5 flex flex-wrap items-center gap-x-2 text-gray-600 dark:text-gray-400">
+              <span>{c.sebelumLabel}</span>
+              <ArrowRight className="w-4 h-4 flex-shrink-0" aria-label="menjadi" />
+              <span className="font-medium text-gray-900 dark:text-white">{c.sesudahLabel}</span>
+            </p>
+          </li>
+        ))}
+      </ul>
+      <div className="px-3 py-3 border-t border-primary-200 dark:border-primary-800 space-y-2 text-sm">
+        {proposal.unchanged?.length > 0 && (
+          <p className="text-gray-600 dark:text-gray-400">
+            Sudah sesuai, tidak diubah: {proposal.unchanged.map((u) => `${u.nama} (${formatDate(u.tanggal)})`).join(', ')}.
+          </p>
+        )}
+        {pending && conversationId && (
+          <div className="flex flex-wrap items-center gap-2">
+            <Button onClick={() => run('apply')} loading={working === 'apply'} disabled={Boolean(working)} className="min-h-[44px]">
+              {working !== 'apply' && <Check className="w-4 h-4" />} Terapkan {num(count)} perubahan
+            </Button>
+            <Button variant="secondary" onClick={() => run('cancel')} loading={working === 'cancel'} disabled={Boolean(working)} className="min-h-[44px]">
+              {working !== 'cancel' && <X className="w-4 h-4" />} Batalkan
+            </Button>
+            <span className="text-xs text-gray-500 dark:text-gray-400">Jadwal baru tersimpan setelah Anda menekan Terapkan.</span>
+          </div>
+        )}
+        {pending && !conversationId && (
+          <p className="text-gray-600 dark:text-gray-400">Usulan ini tidak tersimpan, jadi tidak bisa diterapkan. Kirim ulang permintaannya.</p>
+        )}
+        {proposal.failed?.length > 0 && (
+          <p role="alert" className="text-red-600 dark:text-red-400">
+            Gagal disimpan: {proposal.failed.map((f) => `${f.nama || `#${f.userId}`} (${formatDate(f.date)})`).join(', ')}.
+          </p>
+        )}
+        {['applied', 'partial'].includes(proposal.status) && (
+          <p className="flex items-center gap-1 text-green-700 dark:text-green-400">
+            <Check className="w-4 h-4" /> {num(proposal.saved)} perubahan disimpan {formatDateTime(proposal.appliedAt)}.{' '}
+            <Link to="/admin/full-schedule" className="underline">Buka Jadwal Lengkap</Link>
+          </p>
+        )}
+        {PROPOSAL_STATUS[proposal.status] && <p className="text-gray-600 dark:text-gray-400">{PROPOSAL_STATUS[proposal.status]}</p>}
+      </div>
+    </div>
+  );
+};
+
 const SourceTable = ({ source }) => {
+  if (source.type === 'schedule') {
+    const truncated = source.totalRows > source.rows.length;
+    return (
+      <details open className="mt-3 border border-gray-200 dark:border-gray-700 rounded-lg overflow-hidden">
+        <summary className="cursor-pointer px-3 py-2 text-sm text-gray-700 dark:text-gray-300">
+          <CalendarDays className="inline w-4 h-4 mr-2" />
+          Jadwal {formatPeriod(source.period)}
+          {source.filter ? `, ${source.filter}` : ''}
+          {truncated ? ` (${num(source.rows.length)} dari ${num(source.totalRows)} baris)` : ''}
+        </summary>
+        <div className="max-h-80 overflow-auto border-t border-gray-200 dark:border-gray-700">
+          {source.rows.length ? <ScheduleTable source={source} /> : (
+            <p className="px-3 py-2 text-sm text-gray-500 dark:text-gray-400">Belum ada jadwal tersimpan di periode ini.</p>
+          )}
+        </div>
+      </details>
+    );
+  }
   const isRecap = source.type === 'recap';
   const truncated = !isRecap && source.totalRecords > source.records.length;
   return (
@@ -309,6 +441,23 @@ const AskAIPage = () => {
     }
   };
 
+  // Status usulan berubah (diterapkan/dibatalkan): ganti di pesan yang memuatnya.
+  const updateProposal = (updated) => {
+    setMessages((prev) => prev.map((m) => (m.sources?.some((s) => s.id === updated.id)
+      ? { ...m, sources: m.sources.map((s) => (s.id === updated.id ? updated : s)) }
+      : m)));
+  };
+
+  const reloadConversation = async () => {
+    if (!activeId) return;
+    try {
+      const c = await getConversation(activeId);
+      if (loadedId.current === activeId) setMessages(c.messages);
+    } catch {
+      // Pesan error utama sudah tampil lewat toast.
+    }
+  };
+
   const handleSubmit = (e) => {
     e.preventDefault();
     ask(input);
@@ -345,7 +494,7 @@ const AskAIPage = () => {
         <div>
           <h1 className="text-2xl font-bold text-gray-900 dark:text-white">Tanya AI</h1>
           <p className="text-gray-600 dark:text-gray-400 mt-1">
-            Tanyakan data absensi atau siapkan pegawai baru dengan bahasa sehari-hari. Angka di tabel diambil langsung dari database, sama dengan{' '}
+            Tanyakan absensi dan jadwal dengan bahasa sehari-hari, atau minta jadwal dan pegawai baru disiapkan. Angka di tabel diambil langsung dari database, sama dengan{' '}
             <Link to="/admin/attendance-recap" className="text-primary-600 dark:text-primary-400 underline">Rekap Absensi</Link>.
           </p>
         </div>
@@ -410,12 +559,24 @@ const AskAIPage = () => {
           ) : (
             <div key={i}>
               <AnswerText text={m.content} />
-              {m.sources.map((s, j) => (s.type === 'user_draft'
-                ? <UserDraftCard key={j} source={s} />
-                : <SourceTable key={j} source={s} />))}
+              {m.sources.map((s, j) => {
+                if (s.type === 'user_draft') return <UserDraftCard key={j} source={s} />;
+                if (s.type === 'schedule_change') {
+                  return (
+                    <ProposalCard
+                      key={s.id}
+                      proposal={s}
+                      conversationId={activeId}
+                      onChange={(updated) => updateProposal(updated)}
+                      onStale={reloadConversation}
+                    />
+                  );
+                }
+                return <SourceTable key={j} source={s} />;
+              })}
               {m.sources.length === 0 && (
                 <p className="mt-2 text-xs text-gray-500 dark:text-gray-400">
-                  Jawaban ini tidak mengambil data absensi. Jangan jadikan acuan angka.
+                  Jawaban ini tidak mengambil data dari database. Jangan jadikan acuan angka.
                 </p>
               )}
             </div>
@@ -440,7 +601,7 @@ const AskAIPage = () => {
             value={input}
             onChange={(e) => setInput(e.target.value)}
             maxLength={MAX_MESSAGE}
-            placeholder="Contoh: rekap absen Desember ini"
+            placeholder="Contoh: liburkan Budi hari Sabtu"
             aria-label="Pertanyaan"
           />
           <Button type="submit" loading={loading} disabled={opening || !input.trim()}>
@@ -448,7 +609,7 @@ const AskAIPage = () => {
           </Button>
         </form>
         <p className="mt-2 text-xs text-gray-500 dark:text-gray-400">
-          Nama pegawai dan data kehadiran dikirim ke OpenRouter dan penyedia modelnya untuk dijawab. Gaji, foto, dan lokasi tidak dikirim.
+          Nama pegawai, data kehadiran, dan jadwal shift dikirim ke OpenRouter dan penyedia modelnya untuk dijawab. Gaji, foto, dan lokasi tidak dikirim.
           Semua yang Anda ketik di sini ikut terkirim, jadi jangan menulis password.
           Riwayat hanya bisa dilihat oleh Anda; tabel di dalamnya adalah data saat pertanyaan dijawab.
         </p>
