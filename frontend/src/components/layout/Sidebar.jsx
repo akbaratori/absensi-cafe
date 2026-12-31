@@ -22,6 +22,12 @@ const Sidebar = ({ isOpen, onClose }) => {
       path: '/my-schedule',
       icon: Calendar,
     },
+    // Admin punya "Jadwal Lengkap" sendiri (bisa diedit) di menu Admin.
+    ...(isAdmin ? [] : [{
+      name: 'Jadwal Lengkap',
+      path: '/full-schedule',
+      icon: CalendarRange,
+    }]),
     {
       name: 'Pengajuan Cuti',
       path: '/leaves',

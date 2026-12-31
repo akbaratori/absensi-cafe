@@ -13,6 +13,10 @@ router.get('/my-schedule', authorize('ADMIN', 'EMPLOYEE'), rotationController.ge
 // Backward-compatible alias: legacy frontend calls /rotation/positions
 router.get('/positions', authorize('ADMIN'), rotationController.listPositions);
 
+// Jadwal lengkap semua posisi untuk pegawai (hanya baca, data sudah disaring).
+// WAJIB di atas route '/:id'.
+router.get('/team-schedule', authorize('ADMIN', 'EMPLOYEE'), rotationController.getTeamSchedule);
+
 // All positions schedule for a given week
 router.get('/all-schedules', authorize('ADMIN'), rotationController.getAllSchedules);
 
@@ -29,7 +33,7 @@ router.get('/manual-off-days', rotationController.getManualOffDays);
 
 // Union SEMUA sumber libur (untuk Jadwal Lengkap)
 router.get('/off-days-all', authorize('ADMIN'), rotationController.getAllOffDays);
-router.post('/manual-off-days', rotationController.saveManualOffDays);
+router.post('/manual-off-days', authorize('ADMIN'), rotationController.saveManualOffDays);
 
 // Backup assignments
 router.get('/backups', authorize('ADMIN'), backupController.listBackups.bind(backupController));

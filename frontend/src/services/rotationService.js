@@ -57,6 +57,10 @@ const rotationService = {
   getAllSchedulesMonth: (month) =>
     api.get('/rotation/all-schedules', { params: { month } }),
 
+  // Jadwal lengkap semua posisi, versi pegawai (hanya baca)
+  getTeamSchedule: (weekStart) =>
+    api.get('/rotation/team-schedule', { params: { weekStart } }),
+
   // Jadwal milik karyawan (skema rotasi baru)
   getMySchedule: (from, to) =>
     api.get('/rotation/my-schedule', { params: { from, to } }),

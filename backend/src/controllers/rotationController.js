@@ -1,4 +1,5 @@
 const rotationService = require('../services/rotationService');
+const teamScheduleService = require('../services/teamScheduleService');
 const prisma = require('../utils/database');
 const { successResponse } = require('../utils/response');
 const { AppError } = require('../utils/AppError');
@@ -483,6 +484,16 @@ class RotationController {
                 })
             );
             return successResponse(res, 200, results, 'Semua jadwal berhasil dimuat');
+        } catch (err) {
+            next(err);
+        }
+    }
+
+    /** GET /rotation/team-schedule?weekStart=YYYY-MM-DD — jadwal semua posisi untuk pegawai. */
+    async getTeamSchedule(req, res, next) {
+        try {
+            const result = await teamScheduleService.getTeamSchedule(req.query.weekStart);
+            return successResponse(res, 200, result, 'Jadwal lengkap berhasil dimuat');
         } catch (err) {
             next(err);
         }
