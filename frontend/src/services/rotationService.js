@@ -89,6 +89,11 @@ const rotationService = {
     api.get('/rotation/backup-candidates', { params: { date, absentPositionId, shiftNumber } }),
   createBackup: (data) =>
     api.post('/rotation/backups', data),
+  // Backup satu bulan untuk satu posisi (rencana dihitung server, belum tersimpan)
+  getMonthlyBackupPlan: (positionId, month, userIds) =>
+    api.get(`/rotation/${positionId}/backup-month`, { params: { month, userIds: userIds.join(',') } }),
+  saveMonthlyBackups: (positionId, month, assignments) =>
+    api.post(`/rotation/${positionId}/backup-month`, { month, assignments }),
   deleteBackup: (id) =>
     api.delete(`/rotation/backups/${id}`),
 };

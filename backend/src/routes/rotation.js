@@ -73,6 +73,10 @@ router.post('/:id/generate-month', authorize('ADMIN'), rotationController.genera
 router.get('/:id/schedule', authorize('ADMIN', 'EMPLOYEE'), rotationController.getSchedule);
 router.get('/:id/schedules', authorize('ADMIN', 'EMPLOYEE'), rotationController.listSchedules);
 
+// Backup satu bulan untuk satu posisi: rencana (baca saja) lalu simpan
+router.get('/:id/backup-month', authorize('ADMIN'), backupController.getMonthlyPlan.bind(backupController));
+router.post('/:id/backup-month', authorize('ADMIN'), backupController.saveMonthlyBackups.bind(backupController));
+
 // Monthly schedule view & manual override (edit hasil generate)
 router.get('/:id/month-schedule', authorize('ADMIN'), rotationController.getMonthSchedule);
 router.put('/:id/schedule-assignment', authorize('ADMIN'), rotationController.setScheduleAssignment);

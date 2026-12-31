@@ -1,6 +1,7 @@
 const prisma = require('../utils/database');
 const { successResponse } = require('../utils/response');
 const { AppError } = require('../utils/AppError');
+const monthlyBackupService = require('../services/monthlyBackupService');
 
 // Deteksi error Prisma akibat kolom shift_number belum dimigrasikan.
 // P2022 = "The column does not exist in the current database."
@@ -97,107 +98,144 @@ class BackupController {
    * Body: { date, absentUserId, backupUserId, absentPositionId, notes? }
    *
    * Jika backup user dari KITCHEN:
-   *   - Hapus WeeklySchedule yang berhubungan (berdasarkan userId + weekStart)
    *   - Tandai UserSchedule isOffDay=true untuk hari itu (agar tidak muncul di jadwal dapur)
    */
   async createBackup(req, res, next) {
     try {
-      const { date, absentUserId, backupUserId, absentPositionId, shiftNumber, notes } = req.body;
-
-      if (!date || !absentUserId || !backupUserId || !absentPositionId) {
-        throw new AppError('Field date, absentUserId, backupUserId, absentPositionId wajib diisi', 400, 'VALIDATION_ERROR');
-      }
-
-      // Shift yang membutuhkan backup (default 1). Bisa 2 jika backup diambil dari shift 1.
-      const shiftNum = parseInt(shiftNumber) || 1;
-
-      const dateObj = new Date(`${date}T00:00:00Z`);
-
-      // Cek tidak boleh backup diri sendiri
-      if (parseInt(absentUserId) === parseInt(backupUserId)) {
-        throw new AppError('Staff tidak bisa membackup diri sendiri', 400, 'VALIDATION_ERROR');
-      }
-
-      // Ambil info backup user
-      const backupUser = await prisma.user.findUnique({
-        where: { id: parseInt(backupUserId) },
-        select: { id: true, fullName: true, department: true, isActive: true },
-      });
-      if (!backupUser || !backupUser.isActive) {
-        throw new AppError('Staff backup tidak ditemukan atau tidak aktif', 404, 'NOT_FOUND');
-      }
-
-      // Cek absent user ada
-      const absentUser = await prisma.user.findUnique({
-        where: { id: parseInt(absentUserId) },
-        select: { id: true, fullName: true, department: true },
-      });
-      if (!absentUser) throw new AppError('Staff yang libur tidak ditemukan', 404, 'NOT_FOUND');
-
-      // Cek posisi ada
-      const position = await prisma.position.findUnique({
-        where: { id: parseInt(absentPositionId) },
-      });
-      if (!position) throw new AppError('Posisi tidak ditemukan', 404, 'NOT_FOUND');
-
-      // Upsert backup assignment
-      const existing = await prisma.backupAssignment.findUnique({
-        where: { date_absentUserId: { date: dateObj, absentUserId: parseInt(absentUserId) } },
-      });
-
-      let backup;
-      if (existing) {
-        // Batalkan efek backup lama dulu jika backup user berbeda
-        if (existing.backupUserId !== parseInt(backupUserId)) {
-          await this._revertKitchenBackup(existing.backupUserId, dateObj);
-        }
-        backup = await prisma.backupAssignment.update({
-          where: { id: existing.id },
-          data: {
-            backupUserId: parseInt(backupUserId),
-            absentPositionId: parseInt(absentPositionId),
-            shiftNumber: shiftNum,
-            backupUserOriginalDepartment: backupUser.department,
-            notes: notes || null,
-          },
-        });
-        // Bersihkan jobdesk backup dari backup user lama (jika ada).
-        if (existing.backupUserId !== parseInt(backupUserId)) {
-          await this._clearBackupJobdesk(existing.backupUserId, dateObj);
-        }
-      } else {
-        backup = await prisma.backupAssignment.create({
-          data: {
-            date: dateObj,
-            absentUserId: parseInt(absentUserId),
-            backupUserId: parseInt(backupUserId),
-            absentPositionId: parseInt(absentPositionId),
-            shiftNumber: shiftNum,
-            backupUserOriginalDepartment: backupUser.department,
-            notes: notes || null,
-          },
-        });
-      }
-
-      // Jika backup user dari KITCHEN → hapus dari jadwal dapur hari itu
-      if (backupUser.department === 'KITCHEN') {
-        await this._removeFromKitchenSchedule(parseInt(backupUserId), dateObj);
-      }
-
-      // Berikan jobdesk yang dicover kepada backup user: salin kitchenStation
-      // milik staff yang absen pada tanggal itu ke UserSchedule backup user,
-      // sehingga jobdesk-nya tampil di UI jadwal.
-      await this._assignBackupJobdesk(parseInt(backupUserId), parseInt(absentUserId), parseInt(absentPositionId), dateObj);
-
-      return successResponse(res, 201, {
-        ...backup,
-        absentUser,
-        backupUser,
-        absentPosition: position,
-      }, 'Backup berhasil ditambahkan');
+      const backup = await this._saveBackup(req.body);
+      return successResponse(res, 201, backup, 'Backup berhasil ditambahkan');
     } catch (err) {
       next(err);
     }
+  }
+
+  /** GET /rotation/:id/backup-month?month=YYYY-MM&userIds=1,2 — rencana, tidak menyimpan. */
+  async getMonthlyPlan(req, res, next) {
+    try {
+      const userIds = String(req.query.userIds || '').split(',').filter(Boolean);
+      const plan = await monthlyBackupService.planMonth(parseInt(req.params.id), req.query.month, userIds);
+      return successResponse(res, 200, plan, 'Rencana backup berhasil dimuat');
+    } catch (err) {
+      next(err);
+    }
+  }
+
+  /**
+   * POST /rotation/:id/backup-month
+   * Body: { month, assignments: [{ date, absentUserId, backupUserId }] }
+   * Hari yang gagal dilaporkan, tidak membatalkan hari yang sudah tersimpan.
+   */
+  async saveMonthlyBackups(req, res, next) {
+    try {
+      const positionId = parseInt(req.params.id);
+      const { month, assignments } = req.body;
+      const valid = await monthlyBackupService.validateAssignments(positionId, month, assignments);
+      const saved = [];
+      const failed = [];
+      for (const a of valid) {
+        const day = { date: a.date, shiftNumber: a.shiftNumber, absentUserId: a.absentUserId };
+        try {
+          await this._saveBackup({ ...a, absentPositionId: positionId, notes: 'Backup bulanan' });
+          saved.push(day);
+        } catch (err) {
+          console.error('[backup] simpan bulanan gagal:', a.date, err?.message);
+          failed.push(day);
+        }
+      }
+      return successResponse(res, 200, { saved, failed }, 'Backup bulanan diproses');
+    } catch (err) {
+      next(err);
+    }
+  }
+
+  /** Simpan satu backup beserta efeknya ke jadwal (dipakai backup harian & bulanan). */
+  async _saveBackup({ date, absentUserId, backupUserId, absentPositionId, shiftNumber, notes }) {
+    if (!date || !absentUserId || !backupUserId || !absentPositionId) {
+      throw new AppError('Field date, absentUserId, backupUserId, absentPositionId wajib diisi', 400, 'VALIDATION_ERROR');
+    }
+
+    // Shift yang membutuhkan backup (default 1). Bisa 2 jika backup diambil dari shift 1.
+    const shiftNum = parseInt(shiftNumber) || 1;
+
+    const dateObj = new Date(`${date}T00:00:00Z`);
+
+    // Cek tidak boleh backup diri sendiri
+    if (parseInt(absentUserId) === parseInt(backupUserId)) {
+      throw new AppError('Staff tidak bisa membackup diri sendiri', 400, 'VALIDATION_ERROR');
+    }
+
+    // Ambil info backup user
+    const backupUser = await prisma.user.findUnique({
+      where: { id: parseInt(backupUserId) },
+      select: { id: true, fullName: true, department: true, isActive: true },
+    });
+    if (!backupUser || !backupUser.isActive) {
+      throw new AppError('Staff backup tidak ditemukan atau tidak aktif', 404, 'NOT_FOUND');
+    }
+
+    // Cek absent user ada
+    const absentUser = await prisma.user.findUnique({
+      where: { id: parseInt(absentUserId) },
+      select: { id: true, fullName: true, department: true },
+    });
+    if (!absentUser) throw new AppError('Staff yang libur tidak ditemukan', 404, 'NOT_FOUND');
+
+    // Cek posisi ada
+    const position = await prisma.position.findUnique({
+      where: { id: parseInt(absentPositionId) },
+    });
+    if (!position) throw new AppError('Posisi tidak ditemukan', 404, 'NOT_FOUND');
+
+    // Upsert backup assignment
+    const existing = await prisma.backupAssignment.findUnique({
+      where: { date_absentUserId: { date: dateObj, absentUserId: parseInt(absentUserId) } },
+    });
+
+    let backup;
+    if (existing) {
+      // Batalkan efek backup lama dulu jika backup user berbeda
+      if (existing.backupUserId !== parseInt(backupUserId)) {
+        await this._revertKitchenBackup(existing.backupUserId, dateObj);
+      }
+      backup = await prisma.backupAssignment.update({
+        where: { id: existing.id },
+        data: {
+          backupUserId: parseInt(backupUserId),
+          absentPositionId: parseInt(absentPositionId),
+          shiftNumber: shiftNum,
+          backupUserOriginalDepartment: backupUser.department,
+          notes: notes || null,
+        },
+      });
+      // Bersihkan jobdesk backup dari backup user lama (jika ada).
+      if (existing.backupUserId !== parseInt(backupUserId)) {
+        await this._clearBackupJobdesk(existing.backupUserId, dateObj);
+      }
+    } else {
+      backup = await prisma.backupAssignment.create({
+        data: {
+          date: dateObj,
+          absentUserId: parseInt(absentUserId),
+          backupUserId: parseInt(backupUserId),
+          absentPositionId: parseInt(absentPositionId),
+          shiftNumber: shiftNum,
+          backupUserOriginalDepartment: backupUser.department,
+          notes: notes || null,
+        },
+      });
+    }
+
+    // Jika backup user dari KITCHEN → hapus dari jadwal dapur hari itu
+    if (backupUser.department === 'KITCHEN') {
+      await this._removeFromKitchenSchedule(parseInt(backupUserId), dateObj);
+    }
+
+    // Berikan jobdesk yang dicover kepada backup user: salin kitchenStation
+    // milik staff yang absen pada tanggal itu ke UserSchedule backup user,
+    // sehingga jobdesk-nya tampil di UI jadwal.
+    await this._assignBackupJobdesk(parseInt(backupUserId), parseInt(absentUserId), parseInt(absentPositionId), dateObj);
+
+    return { ...backup, absentUser, backupUser, absentPosition: position };
   }
 
   /**
@@ -383,23 +421,11 @@ class BackupController {
   }
 
   /**
-   * Hapus WeeklySchedule untuk backup user dari KITCHEN pada hari tersebut.
-   * Juga tandai UserSchedule sebagai off-day untuk hari itu.
+   * Keluarkan backup user dari jadwal dapur HANYA pada hari itu, dengan menandai
+   * UserSchedule-nya off-day. WeeklySchedule tidak dihapus: barisnya berlaku
+   * seminggu, jadi menghapusnya membuat dia hilang dari jadwal 6 hari lainnya.
    */
   async _removeFromKitchenSchedule(userId, dateObj) {
-    // Hitung weekStart (Monday UTC) dari dateObj
-    const day = dateObj.getUTCDay(); // 0=Sun
-    const diff = day === 0 ? -6 : 1 - day;
-    const weekStart = new Date(dateObj);
-    weekStart.setUTCDate(dateObj.getUTCDate() + diff);
-    weekStart.setUTCHours(0, 0, 0, 0);
-
-    // Hapus dari WeeklySchedule minggu itu
-    await prisma.weeklySchedule.deleteMany({
-      where: { userId, weekStart },
-    });
-
-    // Tandai UserSchedule sebagai off-day untuk hari itu
     await prisma.userSchedule.upsert({
       where: { userId_date: { userId, date: dateObj } },
       update: { isOffDay: true, isManualOverride: true },

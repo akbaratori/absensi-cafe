@@ -822,7 +822,7 @@ export default function FullSchedulePage() {
                   <tr className="border-t border-orange-100 dark:border-orange-900/30 bg-orange-50/30 dark:bg-orange-900/10">
                     <td className="px-3 py-2 font-medium text-orange-600 dark:text-orange-400 whitespace-nowrap text-xs">&#127958; Libur</td>
                     {dLabels.map(dl => {
-                      const offScheds = getOffRowsOnDay(schedule, dl.date, offDaySet);
+                      const offScheds = getOffRowsOnDay(schedule, dl.date, offDaySet, backupsByDate.get(dl.date) || [], position.id);
                       return (
                         <td key={dl.date} className={`px-3 py-2 text-xs ${dl.isToday ? 'bg-blue-50/30 dark:bg-blue-900/5' : ''}`}>
                           {offScheds.length > 0 ? (

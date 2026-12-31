@@ -26,7 +26,7 @@ const buildDay = ({ position, schedule }, dateISO, offDaySet, backups) => {
     }));
     return {
         shifts,
-        off: getOffRowsOnDay(schedule, dateISO, offDaySet).map((s) => ({ userId: s.userId, name: s.user.fullName })),
+        off: getOffRowsOnDay(schedule, dateISO, offDaySet, dayBackups, position.id).map((s) => ({ userId: s.userId, name: s.user.fullName })),
         backups: dayBackups
             .filter((b) => b.absentPositionId === position.id)
             .map((b) => ({ ...b, jobdesk: getBackupJobdesk(schedule, b, dateISO) })),

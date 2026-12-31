@@ -1,6 +1,7 @@
 import { useState, useEffect, useCallback } from 'react';
 import toast from 'react-hot-toast';
 import rotationService from '../../services/rotationService';
+import MonthlyBackupModal from '../../components/admin/MonthlyBackupModal';
 import { getUsers } from '../../services/adminService';
 import { LoadingSpinner } from '../../components/shared/Loading';
 import ManualOffDayPanel from '../../components/admin/ManualOffDayPanel';
@@ -761,6 +762,7 @@ export default function RotationManagementPage() {
   const [editDate, setEditDate] = useState(null); // tanggal yang sedang diedit (string YYYY-MM-DD)
   const [previewWeek, setPreviewWeek] = useState(() => mondayISO(new Date())); // Senin minggu pratinjau
   const [rosterDraft, setRosterDraft] = useState([]); // urutan rotasi di modal (belum disimpan)
+  const [monthlyBackupModal, setMonthlyBackupModal] = useState(false);
   const [shiftRangeModal, setShiftRangeModal] = useState(false); // modal "Ubah Shift" (rentang tanggal)
 
   // State editor roster BULANAN: draft yang diedit di modal "Atur Roster".
@@ -1372,6 +1374,13 @@ export default function RotationManagementPage() {
                       🔁 Ubah Shift
                     </button>
                     <button
+                      onClick={() => (month ? setMonthlyBackupModal(true) : toast.error('Pilih bulan dulu'))}
+                      className="px-3 py-1.5 bg-amber-600 text-white rounded-lg hover:bg-amber-700 text-xs font-medium"
+                      title="Pilih pegawai backup untuk hari libur posisi ini selama sebulan"
+                    >
+                      🤝 Backup
+                    </button>
+                    <button
                       onClick={() => openRosterEditor()}
                       className="px-3 py-1.5 bg-green-600 text-white rounded-lg hover:bg-green-700 text-xs font-medium"
                     >
@@ -1896,6 +1905,21 @@ export default function RotationManagementPage() {
             // Remove solved understaffed
             setUnderstaffed((prev) => prev.filter((u) => u.date !== backupModal.date));
           }}
+        />
+      )}
+
+      {/* ─── Modal Backup sebulan ─── */}
+      {monthlyBackupModal && selectedPosition && (
+        <MonthlyBackupModal
+          position={selectedPosition}
+          month={month}
+          candidates={users
+            .filter((u) => u.role !== 'ADMIN' && u.isActive !== false && !roster.some((r) => r.userId === u.id))
+            .map((u) => ({ id: u.id, name: getUserName(u) }))}
+          onClose={() => setMonthlyBackupModal(false)}
+          onSaved={(saved) => setUnderstaffed((prev) => prev && prev.filter(
+            (u) => !saved.some((s) => s.date === u.date && s.shiftNumber === u.shiftNumber),
+          ))}
         />
       )}
 
