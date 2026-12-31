@@ -1378,6 +1378,11 @@ export default function FullSchedulePage() {
                     className="w-full rounded-md border-gray-300 dark:border-gray-600 dark:bg-gray-700 focus:border-blue-500 focus:ring-blue-500 text-sm"
                   >
                     <option value="">-- Tidak Ada --</option>
+                    {/* Hasil pembagian otomatis bisa berupa gabungan yang tidak ada di daftar. */}
+                    {editCellData.currentJobdesk
+                      && !editCellData.jobdesksList.some((jd) => jd.name === editCellData.currentJobdesk) && (
+                      <option value={editCellData.currentJobdesk}>{editCellData.currentJobdesk}</option>
+                    )}
                     {editCellData.jobdesksList.map((jd) => (
                       <option key={jd.id || jd.name} value={jd.name}>
                         {jd.name}

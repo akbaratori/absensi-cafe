@@ -8,7 +8,17 @@
 const splitJobdesk = (station) => String(station || '').split(' + ').map((s) => s.trim()).filter(Boolean);
 
 /** "Runner / Area" dan "Runner" adalah jobdesk yang sama: dikenali dari nama depannya. */
-const jobdeskKey = (name) => String(name || '').split(' / ')[0].toLowerCase().replace(/\s+/g, ' ').trim();
+const jobdeskKey = (name) => {
+  const key = String(name || '').split(' / ')[0].toLowerCase().replace(/\s+/g, ' ').trim();
+  return key === 'support' ? 'support cook' : key; // daftar Dapur menulis keduanya
+};
+
+/** "Main Cook / Support Cook" = SATU orang memegang dua jobdesk, bukan nama lain Main Cook. */
+const isMainAndSupport = (name) => /main\s*cook\s*\/\s*support/i.test(String(name || ''));
+
+/** Semua jobdesk yang terisi oleh sebuah nilai `kitchen_station`. */
+const coveredJobdeskKeys = (station) =>
+  splitJobdesk(station).flatMap((name) => (isMainAndSupport(name) ? ['main cook', 'support cook'] : [jobdeskKey(name)]));
 
 /**
  * Gabungkan nama jobdesk tanpa pengulangan, urutan pertama dipertahankan. Bila
@@ -26,4 +36,4 @@ function joinJobdesks(jobs) {
   return [...byKey.values()].join(' + ') || null;
 }
 
-module.exports = { splitJobdesk, jobdeskKey, joinJobdesks };
+module.exports = { splitJobdesk, jobdeskKey, joinJobdesks, isMainAndSupport, coveredJobdeskKeys };

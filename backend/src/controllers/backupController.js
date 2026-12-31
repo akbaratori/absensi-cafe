@@ -2,7 +2,8 @@ const prisma = require('../utils/database');
 const { successResponse } = require('../utils/response');
 const { AppError } = require('../utils/AppError');
 const monthlyBackupService = require('../services/monthlyBackupService');
-const { splitJobdesk, jobdeskKey } = require('../utils/jobdesk');
+const { splitJobdesk, jobdeskKey, coveredJobdeskKeys } = require('../utils/jobdesk');
+const rotationService = require('../services/rotationService');
 
 // Deteksi error Prisma akibat kolom shift_number belum dimigrasikan.
 // P2022 = "The column does not exist in the current database."
@@ -382,6 +383,7 @@ class BackupController {
       });
       const rosterIds = roster.map((r) => r.userId);
       const covered = new Set();
+      const heldStations = [];
       if (rosterIds.length) {
         const dayRows = await prisma.userSchedule.findMany({
           where: {
@@ -393,7 +395,8 @@ class BackupController {
           select: { kitchenStation: true },
         });
         for (const r of dayRows) {
-          splitJobdesk(r.kitchenStation).forEach((name) => covered.add(jobdeskKey(name)));
+          heldStations.push(r.kitchenStation);
+          coveredJobdeskKeys(r.kitchenStation).forEach((key) => covered.add(key));
         }
       }
 
@@ -403,6 +406,10 @@ class BackupController {
         orderBy: { orderIndex: 'asc' },
         select: { name: true, isHeavy: true },
       });
+      // Dapur: ikuti pembagian menurut jumlah orang, bukan urutan daftar jobdesk.
+      const gap = rotationService.kitchenGapJobdesk(allJd.map((j) => j.name), heldStations);
+      if (gap !== undefined) return gap || jobdesk;
+
       // Nama gabungan baru dianggap ter-cover bila SEMUA bagiannya sudah dipegang.
       const uncovered = allJd.filter((j) => !splitJobdesk(j.name).every((name) => covered.has(jobdeskKey(name))));
       if (uncovered.length) {

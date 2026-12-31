@@ -1,7 +1,7 @@
 const { AppError } = require('../utils/AppError');
 const prisma = require('../utils/database');
 const { isWeeklyOffDay } = require('../utils/weeklyOffDay');
-const { joinJobdesks } = require('../utils/jobdesk');
+const { joinJobdesks, splitJobdesk, isMainAndSupport } = require('../utils/jobdesk');
 const { offDaysOfRequest } = require('../utils/approvedOffDays');
 const { loadShiftMapByNumber, parseShiftNumber } = require('../utils/shiftResolver');
 const { loadReplacements, ownerOnDate, inactiveDatesInWeek } = require('../utils/employeeReplacement');
@@ -118,6 +118,16 @@ function mod(n, m) {
  * yang "belum ada".
  */
 const KITCHEN_LETTERS = ['A', 'B', 'C', 'D'];
+
+/** Pembagian jobdesk Dapur menurut jumlah orang yang masuk hari itu. */
+const CHECKER_PACK = ['Checker', 'Plating', 'Dishwasher'];
+const KITCHEN_FORMATIONS = {
+  1: [['Main Cook / Support Cook', ...CHECKER_PACK, 'Runner', 'Helper']],
+  2: [['Main Cook / Support Cook'], [...CHECKER_PACK, 'Runner', 'Helper']],
+  3: [['Main Cook / Support Cook'], CHECKER_PACK, ['Runner', 'Helper']],
+  4: [['Main Cook'], ['Support Cook'], CHECKER_PACK, ['Runner', 'Helper']],
+  5: [['Main Cook'], ['Support Cook'], CHECKER_PACK, ['Helper'], ['Runner']],
+};
 
 
 /**
@@ -1227,6 +1237,13 @@ class RotationService {
     return null;
   }
 
+  /** Semua peran dari satu nama; "Main Cook / Support Cook" berisi dua peran. */
+  _kitchenRolesOf(name) {
+    if (isMainAndSupport(name)) return ['MAIN', 'SUPPORT'];
+    const role = this._kitchenRoleOf(name);
+    return role ? [role] : [];
+  }
+
   /**
    * Huruf A–D yang dipegang sebuah nilai `kitchen_station` (string gabungan).
    *
@@ -1243,16 +1260,20 @@ class RotationService {
       .map((p) => p.trim())
       .filter(Boolean);
     return this._kitchenLettersOfRoleCode(
-      parts.map((p) => this._kitchenRoleOf(p)).filter(Boolean).join('+'),
+      parts.flatMap((p) => this._kitchenRolesOf(p)).join('+'),
     );
   }
 
   /**
-   * Aturan (disepakati September 2026):
-   *   5 staff : Main Cook | Support Cook | Checker(+Plating+Dishwasher) | Runner | Helper
-   *   4 staff : Main Cook | Support Cook | Checker(+Plating+Dishwasher) | Runner+Helper
-   *   3 staff : Main Cook | Support(+Checker+Plating+Dishwasher) | Runner+Helper
-   *   2 staff : Main Cook+Support Cook | Checker(+Plating+Dishwasher)+Runner+Helper
+   * Aturan Dapur (ditetapkan pemilik, Desember 2026) — lihat KITCHEN_FORMATIONS:
+   *   5 staff : Main Cook | Support Cook | Checker+Plating+Dishwasher | Helper | Runner
+   *   4 staff : Main Cook | Support Cook | Checker+Plating+Dishwasher | Runner+Helper
+   *   3 staff : Main Cook / Support Cook | Checker+Plating+Dishwasher | Runner+Helper
+   *   2 staff : Main Cook / Support Cook | Checker+Plating+Dishwasher+Runner+Helper
+   *
+   * Nama paketnya TETAP, tidak diambil dari daftar jobdesk: daftar itu memuat
+   * nama gabungan sekaligus satuannya, sehingga dulu muncul paket seperti
+   * "Support + Helper" yang tidak ada di aturan.
    *
    * Dishwasher (cuci alat) BUKAN jobdesk tersendiri di DB — ia tugas tambahan
    * yang selalu menempel ke Checker, sama seperti Plating. Alasan: Checker
@@ -1268,6 +1289,15 @@ class RotationService {
    * @returns {String[][]} daftar paket; tiap paket berisi nama jobdesk
    */
   buildKitchenPackages(jobdeskList, nStaff) {
+    if (this._isKitchenJobdeskList(jobdeskList)) {
+      const formation = KITCHEN_FORMATIONS[Math.max(1, Math.min(5, nStaff))];
+      const custom = jobdeskList.flatMap(splitJobdesk).filter((name) => !this._kitchenRoleOf(name));
+      const packs = [...formation.map((pack) => [...pack]), ...[...new Set(custom)].map((name) => [name])];
+      return this._mergeKitchenPacks(packs, nStaff);
+    }
+
+    // Daftar yang tidak memuat kelima peran (posisi lain, atau jobdesk Dapur
+    // yang sengaja dikurangi admin): paket disusun dari nama yang ada.
     const plans = {
       1: [['MAIN', 'SUPPORT', 'CHECKER', 'RUNNER', 'HELPER']],
       2: [['MAIN', 'SUPPORT'], ['CHECKER', 'RUNNER', 'HELPER']],
@@ -1295,13 +1325,39 @@ class RotationService {
     // Jobdesk tak dikenal → paket sendiri (dianggap tugas ringan, ditaruh di akhir)
     extras.forEach((name) => packs.push([name]));
 
-    // Bila jobdesk kustom membuat paket lebih banyak dari staff, gabung dari belakang.
-    while (packs.length > nStaff && packs.length > 1) {
-      const last = packs.pop();
-      packs[packs.length - 1] = packs[packs.length - 1].concat(last);
-    }
+    return this._mergeKitchenPacks(packs, nStaff);
+  }
 
-    return packs;
+  /** Paket lebih banyak dari staff → gabung dari belakang supaya tidak ada yang kosong. */
+  _mergeKitchenPacks(packs, nStaff) {
+    const merged = [...packs];
+    while (merged.length > nStaff && merged.length > 1) {
+      const last = merged.pop();
+      merged[merged.length - 1] = merged[merged.length - 1].concat(last);
+    }
+    return merged;
+  }
+
+  /** Daftar jobdesk Dapur lengkap: kelima peran ada, ditulis satuan maupun gabungan. */
+  _isKitchenJobdeskList(jobdeskList) {
+    const roles = new Set((jobdeskList || []).flatMap(splitJobdesk).flatMap((name) => this._kitchenRolesOf(name)));
+    return ['MAIN', 'SUPPORT', 'CHECKER', 'RUNNER', 'HELPER'].every((role) => roles.has(role));
+  }
+
+  /**
+   * Jobdesk yang belum dipegang bila satu orang menyusul masuk (pegawai backup).
+   *
+   * @param {String[]} jobdeskList
+   * @param {String[]} heldStations - jobdesk pegawai lain yang masuk hari itu
+   * @returns {String|null|undefined} null = semua sudah terisi,
+   *   undefined = daftar ini bukan daftar Dapur lengkap
+   */
+  kitchenGapJobdesk(jobdeskList, heldStations) {
+    if (!this._isKitchenJobdeskList(jobdeskList)) return undefined;
+    if (!this.kitchenStationGapOfDay(heldStations.map((kitchenStation) => ({ kitchenStation }))).length) return null;
+    const held = new Map(heldStations.map((station, i) => [`held${i}`, station]));
+    const assign = this._assignKitchenByQueue(jobdeskList, ['backup'], new Map(), new Map(), 0, new Map(), held);
+    return joinJobdesks(assign.get('backup')?.jobs);
   }
 
   /**
@@ -3290,8 +3346,7 @@ class RotationService {
   /** Ringkas paket jobdesk (array nama jobdesk) jadi kode peran, mis. "RUNNER+HELPER". */
   _kitchenPackagesAssigned(pack) {
     return (pack || [])
-      .map((name) => this._kitchenRoleOf(name))
-      .filter(Boolean)
+      .flatMap((name) => this._kitchenRolesOf(name))
       .join('+');
   }
 
@@ -3527,8 +3582,7 @@ class RotationService {
       userId,
       roleCode: station
         .split(' + ')
-        .map((name) => this._kitchenRoleOf(name))
-        .filter(Boolean)
+        .flatMap((name) => this._kitchenRolesOf(name))
         .join('+'),
       packagesAssigned: station,
       workingCount,
@@ -3680,10 +3734,25 @@ class RotationService {
     // Paket yang SELURUH hurufnya sudah dipegang staff terkunci tidak perlu
     // dibagikan lagi; paket lain (termasuk yang hanya menambah satu huruf
     // baru) tetap dibagikan supaya tidak ada station kosong.
-    const openPacks = packages.filter((pack) => {
-      const letters = this._kitchenLettersOfPack(pack);
-      return !letters.length || !letters.every((L) => lockedLetters.has(L));
-    });
+    // Runner dan Helper (5 orang) sama-sama huruf D, jadi keduanya dicek per
+    // jobdesk: Helper yang terkunci tidak boleh menghilangkan Runner.
+    const lockedRoles = new Set(
+      [...lockedJobs.values()].flatMap((jobs) => this._kitchenPackagesAssigned(jobs).split('+')),
+    );
+    const letterKey = (pack) => this._kitchenLettersOfPack(pack).join('');
+    const openPacks = packages
+      .filter((pack) => {
+        const letters = this._kitchenLettersOfPack(pack);
+        if (!letters.length || !letters.every((L) => lockedLetters.has(L))) return true;
+        const sharesLetter = packages.filter((p) => letterKey(p) === letterKey(pack)).length > 1;
+        return sharesLetter && !pack.flatMap((name) => this._kitchenRolesOf(name)).every((r) => lockedRoles.has(r));
+      })
+      // Salah satu masakan sudah dikunci admin → sisakan pasangannya saja.
+      .map((pack) => pack.map((name) => {
+        if (!isMainAndSupport(name)) return name;
+        if (lockedRoles.has('MAIN')) return 'Support Cook';
+        return lockedRoles.has('SUPPORT') ? 'Main Cook' : name;
+      }));
 
     const pool = ordered.filter((uid) => !lockedJobs.has(uid));
     if (!pool.length) return result;
@@ -3693,11 +3762,10 @@ class RotationService {
     // digabung ke paket sebelumnya). Tanpa ini satu staff hanya mengambil
     // satu paket dan huruf paket lain tetap kosong, mis. 2 staff terkunci di
     // D + 1 staff bebas: paket A,B,C harus dipegang orang itu supaya A–D penuh.
-    const open = [...openPacks];
-    while (open.length > pool.length && open.length > 1) {
-      const last = open.pop();
-      open[open.length - 1] = open[open.length - 1].concat(last);
-    }
+    const open = this._mergeKitchenPacks(openPacks, pool.length);
+    // Sebaliknya, bila ada yang bakal dobel, Runner + Helper dipecah dulu.
+    const pair = open.findIndex((pack) => pack.join('+') === 'Runner+Helper');
+    if (pair !== -1 && open.length < pool.length) open.splice(pair, 1, ['Runner'], ['Helper']);
 
     if (!open.length) {
       // Semua station sudah terisi jobdesk terkunci — staff sisanya ikut
@@ -3818,6 +3886,26 @@ class RotationService {
       const pack = pickPack(uid, remaining);
       remaining.splice(remaining.indexOf(pack), 1);
       assigned.set(uid, pack);
+    }
+
+    // Yang memilih terakhir hanya mendapat sisa. Saat 5 orang masuk sisanya
+    // sering D (Runner dan Helper sama-sama D) dan menumpuk di orang yang sama,
+    // jadi dua orang ditukar selama itu membuat hitungan huruf lebih rata.
+    const costOf = (uid, pack) =>
+      this._kitchenLettersOfPack(pack).reduce((sum, L) => sum + (counterOf(uid)[L] || 0), 0);
+    const holders = [...assigned.keys()];
+    for (let swapped = true; swapped;) {
+      swapped = false;
+      for (const x of holders) {
+        for (const y of holders) {
+          const [px, py] = [assigned.get(x), assigned.get(y)];
+          if (costOf(x, py) + costOf(y, px) < costOf(x, px) + costOf(y, py)) {
+            assigned.set(x, py);
+            assigned.set(y, px);
+            swapped = true;
+          }
+        }
+      }
     }
     for (const [uid, pack] of assigned) {
       result.set(uid, { jobs: pack, roleCode: this._kitchenPackagesAssigned(pack) });

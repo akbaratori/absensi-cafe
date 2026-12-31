@@ -1,6 +1,6 @@
 const crypto = require('crypto');
 const prisma = require('../utils/database');
-const { splitJobdesk, jobdeskKey, joinJobdesks } = require('../utils/jobdesk');
+const { splitJobdesk, jobdeskKey, joinJobdesks, coveredJobdeskKeys } = require('../utils/jobdesk');
 const { ToolInputError, normalize, resolveEmployee } = require('./aiToolHelpers');
 
 /**
@@ -88,7 +88,9 @@ function resolveJobdesk(value, positions, label) {
   if (!Array.isArray(value)) throw new ToolInputError(`${label}: jobdesk harus berupa daftar nama.`);
   const known = [...new Set(positions.flatMap((p) => p.jobdesks))];
   const names = value.map((name) => {
-    const found = known.find((k) => normalize(k) === normalize(name));
+    const keys = coveredJobdeskKeys(name).join('+');
+    const found = known.find((k) => normalize(k) === normalize(name))
+      || known.find((k) => coveredJobdeskKeys(k).join('+') === keys); // "Support Cook" = "Support"
     if (!found) {
       throw new ToolInputError(`${label}: jobdesk "${name}" tidak ada. Pilihan: ${known.join(', ') || '(belum ada jobdesk, admin menambahkannya di menu Rotasi)'}.`);
     }
@@ -129,12 +131,14 @@ async function checkJobdeskCoverage(cells, positions) {
 
   const warnings = [];
   for (const date of dates) {
-    const held = [...slots]
+    const stations = [...slots]
       .filter(([key, slot]) => key.endsWith(`|${date}`) && !slot.isOffDay)
-      .flatMap(([, slot]) => keysOf(slot.kitchenStation));
+      .map(([, slot]) => slot.kitchenStation);
+    const held = stations.flatMap(keysOf);
+    const covered = new Set(stations.flatMap(coveredJobdeskKeys));
     for (const p of relevant) {
       const labels = (test) => p.jobs.filter(test).map((j) => j.label);
-      const empty = labels((j) => !held.includes(j.key));
+      const empty = labels((j) => !covered.has(j.key));
       const double = labels((j) => !j.shared && held.filter((h) => h === j.key).length > 1);
       if (empty.length) warnings.push(`${dayName(date)} ${date}, ${p.name}: belum ada yang memegang ${empty.join(', ')}.`);
       if (double.length) warnings.push(`${dayName(date)} ${date}, ${p.name}: ${double.join(', ')} dipegang lebih dari satu orang.`);

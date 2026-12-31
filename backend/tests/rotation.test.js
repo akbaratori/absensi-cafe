@@ -191,7 +191,7 @@ describe('Fairness rotasi jobdesk Kitchen (huruf A-D)', () => {
     expect(row).toEqual({
       date,
       userId: 101,
-      roleCode: 'MAIN+RUNNER',
+      roleCode: 'MAIN+SUPPORT+RUNNER',
       packagesAssigned: 'Main Cook / Support Cook + Runner',
       workingCount: 4,
       rotationVersion: 2,
@@ -216,7 +216,7 @@ describe('Fairness rotasi jobdesk Kitchen (huruf A-D)', () => {
   // dihitung SEKALI per huruf, sub-jobdesk tidak menambah huruf baru.
   it('_kitchenLettersOfStation mende-dedupe sub-jobdesk seperti laporan', () => {
     expect(rotationService._kitchenLettersOfStation('Checker + Plating + Dishwasher')).toEqual(['C']);
-    expect(rotationService._kitchenLettersOfStation('Main Cook / Support Cook')).toEqual(['A']);
+    expect(rotationService._kitchenLettersOfStation('Main Cook / Support Cook')).toEqual(['A', 'B']);
     expect(rotationService._kitchenLettersOfStation('Support Cook + Runner / Area')).toEqual(['B', 'D']);
     expect(rotationService._kitchenLettersOfStation('')).toEqual([]);
     expect(rotationService._kitchenLettersOfStation(null)).toEqual([]);
@@ -315,7 +315,7 @@ describe('Fairness rotasi jobdesk Kitchen (huruf A-D)', () => {
       JOBDESKS, [101], QUEUE, ROSTER, dayOffset(new Date(Date.UTC(2026, 9, 1))), counts, locked
     );
     expect(lettersOfAssign(assign)).toEqual(ALL_LETTERS);
-    expect(assign.get(101).jobs).toEqual(['Main Cook / Support Cook']);
+    expect(assign.get(101).jobs).toEqual(['Main Cook']);
   });
 
   it('staf berlebih tetap dapat paket saat sebagian huruf terkunci', () => {
@@ -897,7 +897,7 @@ describe('kitchenStationGapOfDay (coverage stasiun dapur)', () => {
 
   it('melaporkan B ketika Support Cook hilang', () => {
     const rows = [
-      { isOffDay: false, kitchenStation: 'Main Cook / Support Cook' }, // A
+      { isOffDay: false, kitchenStation: 'Main Cook' }, // A
       { isOffDay: false, kitchenStation: 'Checker + Plating + Dishwasher' }, // C
       { isOffDay: false, kitchenStation: 'Runner + Helper' }, // D
     ];
@@ -906,7 +906,7 @@ describe('kitchenStationGapOfDay (coverage stasiun dapur)', () => {
 
   it('mengabaikan baris libur (isOffDay) saat menghitung stasiun', () => {
     const rows = [
-      { isOffDay: false, kitchenStation: 'Main Cook / Support Cook' }, // A
+      { isOffDay: false, kitchenStation: 'Main Cook' }, // A
       { isOffDay: true, kitchenStation: 'Support Cook' }, // libur → B tetap kosong
       { isOffDay: false, kitchenStation: 'Checker + Plating + Dishwasher' }, // C
       { isOffDay: false, kitchenStation: 'Runner + Helper' }, // D

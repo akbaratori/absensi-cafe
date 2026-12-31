@@ -48,7 +48,7 @@ Selaras dengan sistem rotasi otomatis di aplikasi absensi
 
 ---
 
-## 2. Aturan Paket Jobdesk (WAJIB — berlaku sejak September 2026)
+## 2. Aturan Paket Jobdesk (WAJIB — diperbarui Desember 2026)
 
 Jobdesk dibagi sebagai **paket tetap** sesuai jumlah staf yang masuk kerja hari itu.
 Implementasi: `rotationService.buildKitchenPackages()` + `assignKitchenStations()`,
@@ -57,11 +57,17 @@ dipakai oleh `generateWeek()` (generate mingguan) dan
 
 | Staf masuk | Paket |
 |------------|-------|
-| **5** | `Main Cook` \| `Support Cook` \| `Checker / Stock` \| `Runner / Area` \| `Helper / Floating` |
-| **4** | `Main Cook` \| `Support Cook` \| `Checker / Stock` \| `Runner / Area + Helper / Floating` |
-| **3** | `Main Cook + Support Cook` \| `Checker / Stock` \| `Runner / Area + Helper / Floating` |
-| **2** | `Main Cook + Support Cook` \| `Checker / Stock + Runner / Area + Helper / Floating` |
+| **5** | `Main Cook` \| `Support Cook` \| `Checker + Plating + Dishwasher` \| `Helper` \| `Runner` |
+| **4** | `Main Cook` \| `Support Cook` \| `Checker + Plating + Dishwasher` \| `Runner + Helper` |
+| **3** | `Main Cook / Support Cook` \| `Checker + Plating + Dishwasher` \| `Runner + Helper` |
+| **2** | `Main Cook / Support Cook` \| `Checker + Plating + Dishwasher + Runner + Helper` |
 | **1** | Semua jobdesk di satu orang |
+
+Lebih dari 5 orang: memakai pembagian 5 orang, orang berikutnya menemani salah
+satu jobdesk. Nama paket diambil dari tabel ini (`KITCHEN_FORMATIONS`), **bukan**
+dari daftar Kelola Jobdesk, selama daftar itu memuat kelima peran. Jobdesk
+tambahan buatan admin tetap ikut dibagikan. Kalau salah satu peran dihapus dari
+daftar, paket disusun dari nama yang tersisa.
 
 **Aturan yang tidak boleh dilanggar:**
 

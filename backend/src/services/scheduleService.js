@@ -2120,9 +2120,7 @@ class ScheduleService {
                 },
                 select: { kitchenStation: true },
             });
-            const held = new Set();
-            for (const r of dayRows) parseJobdeskGroups(r.kitchenStation).forEach((g) => held.add(g));
-            const missing = LETTERS.filter((l) => !held.has(l));
+            const missing = rotationService.kitchenStationGapOfDay(dayRows, LETTERS);
             if (missing.length) {
                 coverageWarnings.push({
                     date: warnKey,
