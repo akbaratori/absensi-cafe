@@ -1,5 +1,5 @@
 ﻿const prisma = require('../utils/database');
-const { ErrorCodes } = require('../utils/AppError');
+const { AppError, ErrorCodes } = require('../utils/AppError');
 const notificationService = require('./notificationService');
 const rotationService = require('./rotationService');
 const { canTransition } = require('../utils/swapStateMachine');
@@ -68,12 +68,11 @@ class OffDayService {
 
       // Fallback: Check generated rotation
       const isoStr = dateObj.toISOString().slice(0, 10);
-      const year = dateObj.getUTCFullYear();
-      const month = String(dateObj.getUTCMonth() + 1).padStart(2, '0');
-      const monthStr = `${year}-${month}`;
-      const offEntries = await rotationService.getAllOffDayEntries(monthStr);
+      const offEntries = await rotationService.getAllOffDayEntries(dateObj, dateObj);
       return offEntries.some(o => o.userId === userId && o.date === isoStr);
     };
+
+    await this._assertNoBackup([requesterId, targetId], [offDateObj, workDateObj]);
 
     const requesterIsOff = await isUserOffDayOnDate(requesterId, offDateObj);
     if (!requesterIsOff) {
@@ -422,8 +421,12 @@ class OffDayService {
       return { status: transition.nextStatus, message: 'Permintaan tukar libur ditolak.' };
     }
 
+    await this._assertNoBackup([req.userId, req.targetUserId], [req.offDate, req.workDate]);
+
     // Apply schedule changes using transaction with upsert for safety
     const solo = req.mode === 'SOLO';
+    // Terisi bila jobdesk dipindahkan langsung ke penggantinya (lihat PAIR di bawah).
+    let movedCells = null;
     await prisma.$transaction(async (tx) => {
       if (solo) {
         // ── Mode SOLO: pemohon memindahkan hari liburnya sendiri ──
@@ -471,32 +474,51 @@ class OffDayService {
       const shiftForRequesterOnOffDate = targetOffDateSched?.shiftId || requesterDefaultShift;
       const shiftForTargetOnWorkDate = reqWorkDateSched?.shiftId || targetDefaultShift;
 
+      // Satu posisi: jobdesk yang libur pindah ke penggantinya. Beda posisi, atau
+      // jobdesknya belum ada: biarkan dibagi ulang otomatis seperti biasa.
+      const stationOnOffDate = targetOffDateSched?.kitchenStation || null;
+      const stationOnWorkDate = reqWorkDateSched?.kitchenStation || null;
+      const moveJobdesk = Boolean(stationOnOffDate && stationOnWorkDate)
+        && await this._sharePosition(tx, req.userId, req.targetUserId, [req.offDate, req.workDate]);
+      const station = (value) => (moveJobdesk ? { kitchenStation: value } : {});
+      if (moveJobdesk) {
+        const cell = (userId, date, kitchenStation) => ({
+          userId, date: new Date(date).toISOString().slice(0, 10), isOffDay: !kitchenStation, kitchenStation,
+        });
+        movedCells = [
+          cell(req.userId, req.offDate, stationOnOffDate),
+          cell(req.targetUserId, req.offDate, null),
+          cell(req.targetUserId, req.workDate, stationOnWorkDate),
+          cell(req.userId, req.workDate, null),
+        ];
+      }
+
       // 1. Requester on offDate: isOffDay = false (Requester works replacing Target)
       await tx.userSchedule.upsert({
         where: { userId_date: { userId: req.userId, date: req.offDate } },
-        update: { isOffDay: false, shiftId: shiftForRequesterOnOffDate, isManualOverride: true },
-        create: { userId: req.userId, date: req.offDate, isOffDay: false, shiftId: shiftForRequesterOnOffDate, isManualOverride: true },
+        update: { isOffDay: false, shiftId: shiftForRequesterOnOffDate, isManualOverride: true, ...station(stationOnOffDate) },
+        create: { userId: req.userId, date: req.offDate, isOffDay: false, shiftId: shiftForRequesterOnOffDate, isManualOverride: true, ...station(stationOnOffDate) },
       });
 
       // 2. Target on offDate: isOffDay = true (Target gets Requester's off-day)
       await tx.userSchedule.upsert({
         where: { userId_date: { userId: req.targetUserId, date: req.offDate } },
-        update: { isOffDay: true, isManualOverride: true },
+        update: { isOffDay: true, isManualOverride: true, ...station(null) },
         create: { userId: req.targetUserId, date: req.offDate, isOffDay: true, isManualOverride: true },
       });
 
       // 3. Requester on workDate: isOffDay = true (Requester gets Target's off-day)
       await tx.userSchedule.upsert({
         where: { userId_date: { userId: req.userId, date: req.workDate } },
-        update: { isOffDay: true, isManualOverride: true },
+        update: { isOffDay: true, isManualOverride: true, ...station(null) },
         create: { userId: req.userId, date: req.workDate, isOffDay: true, isManualOverride: true },
       });
 
       // 4. Target on workDate: isOffDay = false (Target works replacing Requester)
       await tx.userSchedule.upsert({
         where: { userId_date: { userId: req.targetUserId, date: req.workDate } },
-        update: { isOffDay: false, shiftId: shiftForTargetOnWorkDate, isManualOverride: true },
-        create: { userId: req.targetUserId, date: req.workDate, isOffDay: false, shiftId: shiftForTargetOnWorkDate, isManualOverride: true },
+        update: { isOffDay: false, shiftId: shiftForTargetOnWorkDate, isManualOverride: true, ...station(stationOnWorkDate) },
+        create: { userId: req.targetUserId, date: req.workDate, isOffDay: false, shiftId: shiftForTargetOnWorkDate, isManualOverride: true, ...station(stationOnWorkDate) },
       });
       } // end PAIR
 
@@ -527,8 +549,12 @@ class OffDayService {
           ],
         },
       });
-    });
+    }, { maxWait: 10000, timeout: 30000 });
 
+    if (movedCells) {
+      // Jobdesk sudah pindah: baris tetap dikunci supaya tidak dibagi ulang.
+      await rotationService.syncKitchenJobdeskLogs(movedCells);
+    } else {
     // Lepas flag override harian kedua pihak pada kedua tanggal swap.
     // Nilai harian UserSchedule tetap berlaku untuk minggu berjalan, tapi
     // regenerasi mingguan berikutnya tidak lagi membekukan override basi —
@@ -551,6 +577,7 @@ class OffDayService {
     } catch (distErr) {
       console.warn('[offday] Gagal distribute kitchen jobdesk:', distErr?.message);
     }
+    } // end tanpa pindah jobdesk
 
     await notificationService.create(
       req.userId,
@@ -572,6 +599,41 @@ class OffDayService {
     }
 
     return { status: transition.nextStatus, message: solo ? 'Pindah libur berhasil disetujui dan jadwal telah diupdate.' : 'Tukar libur berhasil disetujui dan jadwal telah diupdate.' };
+  }
+
+  /**
+   * Hari yang sudah diatur backup-nya tidak bisa ditukar: pegawai dapur yang
+   * bertugas backup ditandai libur di dapur padahal ia bekerja di posisi lain.
+   */
+  async _assertNoBackup(userIds, dates) {
+    const users = { in: userIds.filter(Boolean) };
+    const backup = await prisma.backupAssignment.findFirst({
+      where: { date: { in: dates }, OR: [{ backupUserId: users }, { absentUserId: users }] },
+      select: { date: true },
+    });
+    if (!backup) return;
+    const label = new Date(backup.date).toLocaleDateString('id-ID', {
+      weekday: 'long', day: 'numeric', month: 'long', timeZone: 'UTC',
+    });
+    throw new AppError(`Sudah ada tugas backup pada ${label}. Minta admin menghapus backup itu dulu, lalu tukar liburnya`, 409, 'CONFLICT');
+  }
+
+  /** Apakah kedua pegawai dijadwalkan di posisi yang sama pada semua minggu `dates`. */
+  async _sharePosition(tx, userAId, userBId, dates) {
+    const mondays = [...new Set(dates.map((value) => {
+      const d = new Date(value);
+      d.setUTCHours(0, 0, 0, 0);
+      d.setUTCDate(d.getUTCDate() - ((d.getUTCDay() + 6) % 7));
+      return d.getTime();
+    }))];
+    const rows = await tx.weeklySchedule.findMany({
+      where: { userId: { in: [userAId, userBId] }, weekStart: { in: mondays.map((t) => new Date(t)) } },
+      select: { userId: true, positionId: true, weekStart: true },
+    });
+    const has = (positionId, userId, monday) => rows.some((r) => r.positionId === positionId
+      && r.userId === userId && new Date(r.weekStart).getTime() === monday);
+    return rows.some(({ positionId }) => mondays.every((monday) =>
+      has(positionId, userAId, monday) && has(positionId, userBId, monday)));
   }
 
   /**

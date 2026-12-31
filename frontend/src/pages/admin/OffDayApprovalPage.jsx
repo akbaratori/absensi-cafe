@@ -26,7 +26,7 @@ const OffDayApprovalPage = () => {
       setRequests(response.data?.data?.requests || []);
     } catch (error) {
       console.error("Failed to fetch requests:", error);
-      showError(error.response?.data?.message || "Gagal memuat data");
+      showError(error.response?.data?.error?.message || error.response?.data?.message || "Gagal memuat data");
       setRequests([]);
     } finally {
       setLoading(false);
@@ -70,7 +70,7 @@ const OffDayApprovalPage = () => {
       }
       fetchRequests();
     } catch (error) {
-      showError(error.response?.data?.message || `Gagal ${type === 'approve' ? 'menyetujui' : 'menolak'}`);
+      showError(error.response?.data?.error?.message || error.response?.data?.message || `Gagal ${type === 'approve' ? 'menyetujui' : 'menolak'}`);
     } finally {
       setActionLoading(null);
     }

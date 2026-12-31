@@ -6,7 +6,15 @@ import { useAuth } from "../../contexts/AuthContext";
 import { createOffDayRequest } from "../../services/offDayService";
 import { getAllSchedules, getUserSchedule } from "../../services/scheduleService";
 import { showSuccess, showError } from "../../hooks/useToast";
-import { toWitaDateKey, witaMonthRangeOf } from "../../utils/dateKey";
+import { toWitaDateKey, witaDateKeyOffset, witaMonthRange, witaMonthRangeOf } from "../../utils/dateKey";
+
+// Bulan ini sampai akhir bulan depan. Satu bulan saja tidak cukup: di akhir bulan
+// tidak ada lagi hari libur mendatang yang bisa dipilih.
+const scheduleRange = () => {
+  const { start, end } = witaMonthRangeOf();
+  const nextMonth = witaDateKeyOffset(1, `${end}T00:00:00+08:00`).slice(0, 7);
+  return { start, end: witaMonthRange(nextMonth).end };
+};
 
 const OffDayRequestModal = ({ onClose, onSuccess }) => {
   const { user } = useAuth();
@@ -88,7 +96,7 @@ const OffDayRequestModal = ({ onClose, onSuccess }) => {
       if (!user) return;
       setLoadingSchedule(true);
       try {
-        const { start: startDate, end: endDate } = witaMonthRangeOf();
+        const { start: startDate, end: endDate } = scheduleRange();
         const res = await getUserSchedule(user.id, startDate, endDate);
         const raw = res.data?.data || res.data || [];
         setMyMonthSchedule(Array.isArray(raw) ? raw : []);
@@ -105,6 +113,7 @@ const OffDayRequestModal = ({ onClose, onSuccess }) => {
   const myOffDays = myMonthSchedule
     .filter(s => s.isOffDay)
     .map(s => toDateStr(s.date))
+    .filter(d => d > toWitaDateKey())
     .sort();
 
   // Hari kerja pemohon
@@ -149,7 +158,7 @@ const OffDayRequestModal = ({ onClose, onSuccess }) => {
       }
       setLoadingTargetSchedule(true);
       try {
-        const { start: startDate, end: endDate } = witaMonthRangeOf();
+        const { start: startDate, end: endDate } = scheduleRange();
         const res = await getUserSchedule(formData.targetUserId, startDate, endDate);
         const raw = res.data?.data || res.data || [];
         setTargetMonthSchedule(Array.isArray(raw) ? raw : []);
@@ -166,6 +175,7 @@ const OffDayRequestModal = ({ onClose, onSuccess }) => {
   const targetOffDays = targetMonthSchedule
     .filter(s => s.isOffDay)
     .map(s => toDateStr(s.date))
+    .filter(d => d > toWitaDateKey())
     .sort();
 
   // Mode SOLO: hari kerja pemohon sendiri di masa depan yang akan dijadikan libur baru
@@ -200,7 +210,7 @@ const OffDayRequestModal = ({ onClose, onSuccess }) => {
       } else if (myOffDays.length > 0 && !myOffDays.includes(formData.offDate)) {
         v.offDate = { isValid: false, message: `Tanggal ${formData.offDate} bukan hari libur Anda. Pilih salah satu dari jadwal libur Anda.` };
       } else if (myOffDays.length === 0 && myMonthSchedule.length > 0) {
-        v.offDate = { isValid: null, message: "Tidak ada hari libur di jadwal bulan ini" };
+        v.offDate = { isValid: null, message: "Tidak ada hari libur mendatang di jadwal Anda" };
       } else {
         v.offDate = { isValid: true, message: `Valid: ${getDayNameFromDate(formData.offDate)} — hari libur Anda` };
       }
@@ -222,7 +232,7 @@ const OffDayRequestModal = ({ onClose, onSuccess }) => {
       } else {
         v.workDate = solo
           ? { isValid: true, message: `Valid: ${getDayNameFromDate(formData.workDate)} — Anda masuk hari ini & akan dipindah menjadi libur` }
-          : { isValid: true, message: `Valid: ${getDayNameFromDate(formData.workDate)} — ${selectedTargetName} libur & Anda masuk` };
+          : { isValid: true, message: `Valid: ${getDayNameFromDate(formData.workDate)} — saat ini ${selectedTargetName} libur & Anda masuk` };
       }
     }
 
@@ -300,7 +310,7 @@ const OffDayRequestModal = ({ onClose, onSuccess }) => {
           {loadingSchedule ? (
             <p className="text-xs text-blue-600 dark:text-blue-400 animate-pulse">Memuat jadwal...</p>
           ) : myOffDays.length === 0 ? (
-            <p className="text-xs text-gray-500 dark:text-gray-400 italic">Tidak ada hari libur terjadwal bulan ini.</p>
+            <p className="text-xs text-gray-500 dark:text-gray-400 italic">Tidak ada hari libur mendatang sampai akhir bulan depan.</p>
           ) : (
             <div className="flex flex-wrap gap-2">
               {myOffDays.map(d => (
@@ -372,7 +382,7 @@ const OffDayRequestModal = ({ onClose, onSuccess }) => {
               // ── Mode SOLO: daftar hari kerja pemohon sendiri sebagai kandidat libur baru ──
               soloWorkDayOptions.length === 0 ? (
                 <p className="text-xs text-amber-600 dark:text-amber-400 italic">
-                  Tidak ada hari kerja terjadwal di masa depan bulan ini yang bisa dijadikan libur.
+                  Tidak ada hari kerja mendatang yang bisa dijadikan libur.
                 </p>
               ) : (
                 <div className="flex flex-wrap gap-2 max-h-36 overflow-y-auto">
@@ -396,7 +406,7 @@ const OffDayRequestModal = ({ onClose, onSuccess }) => {
               <p className="text-xs text-purple-600 dark:text-purple-400 animate-pulse">Memuat jadwal libur {selectedTargetName}...</p>
             ) : targetOffDays.length === 0 ? (
               <p className="text-xs text-amber-600 dark:text-amber-400 italic">
-                {selectedTargetName} tidak memiliki jadwal libur yang tersedia bulan ini.
+                {selectedTargetName} tidak memiliki hari libur mendatang sampai akhir bulan depan.
               </p>
             ) : (
               <div className="flex flex-wrap gap-2 max-h-36 overflow-y-auto">
@@ -467,9 +477,9 @@ const OffDayRequestModal = ({ onClose, onSuccess }) => {
               </ul>
             ) : (
               <ul className="space-y-1 text-amber-700 dark:text-amber-300 text-xs">
-                <li>🏖️ <strong>{formatDateID(formData.offDate)}</strong>: Rekan <strong>{selectedTargetName}</strong> masuk menggantikan libur Anda (Anda bekerja di hari pengganti).</li>
-                <li>💼 <strong>{formatDateID(formData.workDate)}</strong>: Anda libur pada hari libur milik rekan <strong>{selectedTargetName}</strong>.</li>
-                <li>👤 Rekan yang ditukar: <strong>{selectedTargetName}</strong></li>
+                <li>🏖️ <strong>{formatDateID(formData.offDate)}</strong>: Anda <strong>masuk</strong> menggantikan <strong>{selectedTargetName}</strong>, <strong>{selectedTargetName}</strong> libur.</li>
+                <li>💼 <strong>{formatDateID(formData.workDate)}</strong>: Anda <strong>libur</strong>, <strong>{selectedTargetName}</strong> masuk menggantikan Anda.</li>
+                <li>👤 Berlaku setelah disetujui <strong>{selectedTargetName}</strong> dan <strong>Admin</strong>.</li>
               </ul>
             )}
           </div>
