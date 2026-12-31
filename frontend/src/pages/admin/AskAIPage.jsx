@@ -18,6 +18,7 @@ const SUGGESTIONS = [
   'Siapa saja yang libur minggu ini?',
   'Tambah pegawai baru',
   'Buatkan jadwal bulan depan',
+  'Bagikan jobdesk Dapur untuk minggu depan',
 ];
 
 // Batas yang sama dengan attendanceChatSchema di backend.
@@ -96,7 +97,7 @@ const DetailTable = ({ source }) => (
 const ScheduleTable = ({ source }) => (
   <table className="w-full text-sm">
     <thead className="sticky top-0 bg-gray-50 dark:bg-gray-700 text-gray-600 dark:text-gray-300">
-      <tr>{['Tanggal', 'Pegawai', 'Departemen', 'Jadwal'].map((label) => <th key={label} className={`${TH} text-left`}>{label}</th>)}</tr>
+      <tr>{['Tanggal', 'Pegawai', 'Departemen', 'Jadwal', 'Jobdesk'].map((label) => <th key={label} className={`${TH} text-left`}>{label}</th>)}</tr>
     </thead>
     <tbody className="divide-y divide-gray-100 dark:divide-gray-700 text-gray-700 dark:text-gray-300">
       {source.rows.map((r, i) => (
@@ -105,6 +106,7 @@ const ScheduleTable = ({ source }) => (
           <td className={TD}>{r.nama}</td>
           <td className={TD}>{r.departemen}</td>
           <td className={TD}>{r.jadwal}</td>
+          <td className={TD}>{r.jobdesk || '-'}</td>
         </tr>
       ))}
     </tbody>
@@ -173,6 +175,16 @@ const ProposalCard = ({ proposal, conversationId, onChange, onStale }) => {
             Sudah sesuai, tidak diubah: {proposal.unchanged.map((u) => `${u.nama} (${formatDate(u.tanggal)})`).join(', ')}.
           </p>
         )}
+        {proposal.skipped?.length > 0 && (
+          <p className="text-gray-600 dark:text-gray-400">
+            Dilewati karena tidak masuk: {proposal.skipped.map((u) => `${u.nama} (${formatDate(u.tanggal)})`).join(', ')}.
+          </p>
+        )}
+        {pending && proposal.warnings?.map((w) => (
+          <p key={w} className="flex items-start gap-2 text-amber-700 dark:text-amber-400">
+            <AlertTriangle className="w-4 h-4 mt-0.5 flex-shrink-0" /> {w}
+          </p>
+        ))}
         {pending && conversationId && (
           <div className="flex flex-wrap items-center gap-2">
             <Button onClick={() => run('apply')} loading={working === 'apply'} disabled={Boolean(working)} className="min-h-[44px]">
@@ -496,7 +508,7 @@ const AskAIPage = () => {
         <div>
           <h1 className="text-2xl font-bold text-gray-900 dark:text-white">Tanya AI</h1>
           <p className="text-gray-600 dark:text-gray-400 mt-1">
-            Tanyakan absensi dan jadwal dengan bahasa sehari-hari, atau minta jadwal dan pegawai baru disiapkan. Angka di tabel diambil langsung dari database, sama dengan{' '}
+            Tanyakan absensi dan jadwal dengan bahasa sehari-hari, atau minta jadwal, jobdesk, dan pegawai baru disiapkan. Angka di tabel diambil langsung dari database, sama dengan{' '}
             <Link to="/admin/attendance-recap" className="text-primary-600 dark:text-primary-400 underline">Rekap Absensi</Link>.
           </p>
         </div>
@@ -612,7 +624,7 @@ const AskAIPage = () => {
           </Button>
         </form>
         <p className="mt-2 text-xs text-gray-500 dark:text-gray-400">
-          Nama pegawai, data kehadiran, dan jadwal shift dikirim ke OpenRouter dan penyedia modelnya untuk dijawab. Gaji, foto, dan lokasi tidak dikirim.
+          Nama pegawai, data kehadiran, jadwal shift, dan jobdesk dikirim ke OpenRouter dan penyedia modelnya untuk dijawab. Gaji, foto, dan lokasi tidak dikirim.
           Semua yang Anda ketik di sini ikut terkirim, jadi jangan menulis password.
           Riwayat hanya bisa dilihat oleh Anda; tabel di dalamnya adalah data saat pertanyaan dijawab.
         </p>

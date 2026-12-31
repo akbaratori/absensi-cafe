@@ -13,6 +13,7 @@ jest.mock('../src/utils/database', () => ({
   leave: { findMany: jest.fn().mockResolvedValue([]) },
   publicHoliday: { findMany: jest.fn().mockResolvedValue([]) },
   shift: { findMany: jest.fn().mockResolvedValue([]) },
+  position: { findMany: jest.fn().mockResolvedValue([]) },
   aiConversation: { findMany: jest.fn(), findFirst: jest.fn(), create: jest.fn(), update: jest.fn(), deleteMany: jest.fn() },
   systemConfig: { findFirst: jest.fn().mockResolvedValue(null), findMany: jest.fn().mockResolvedValue([]) },
 }));

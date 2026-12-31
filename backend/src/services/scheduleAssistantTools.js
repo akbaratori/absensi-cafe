@@ -1,6 +1,6 @@
 const crypto = require('crypto');
 const prisma = require('../utils/database');
-const { ToolInputError, resolveEmployee } = require('./aiToolHelpers');
+const { ToolInputError, normalize, resolveEmployee } = require('./aiToolHelpers');
 
 /**
  * Fungsi jadwal untuk Tanya AI.
@@ -82,8 +82,58 @@ async function loadCurrentSchedules(userIds, dates) {
   return map;
 }
 
+/** Jobdesk gabungan disimpan sebagai "A + B" di kolom kitchenStation. */
+const splitJobdesk = (station) => String(station || '').split(' + ').map((s) => s.trim()).filter(Boolean);
+
+/** Nama jobdesk dari model dicocokkan ke daftar resmi; hasilnya nilai kitchenStation. */
+function resolveJobdesk(value, positions, label) {
+  if (!Array.isArray(value)) throw new ToolInputError(`${label}: jobdesk harus berupa daftar nama.`);
+  const known = [...new Set(positions.flatMap((p) => p.jobdesks))];
+  const names = value.map((name) => {
+    const found = known.find((k) => normalize(k) === normalize(name));
+    if (!found) {
+      throw new ToolInputError(`${label}: jobdesk "${name}" tidak ada. Pilihan: ${known.join(', ') || '(belum ada jobdesk, admin menambahkannya di menu Rotasi)'}.`);
+    }
+    return found;
+  });
+  return [...new Set(names)].join(' + ') || null;
+}
+
+/**
+ * Jobdesk yang kosong atau dipegang lebih dari satu orang setelah usulan
+ * diterapkan. Dihitung server supaya tidak bergantung pada hitungan model.
+ */
+async function checkJobdeskCoverage(cells, positions) {
+  const dates = [...new Set(cells.map((c) => c.date))].sort();
+  const users = await prisma.user.findMany({ where: { isActive: true }, select: { id: true } });
+  const slots = await loadCurrentSchedules(users.map((u) => u.id), dates);
+  for (const c of cells) {
+    const key = `${c.employee.id}|${c.date}`;
+    slots.set(key, { ...slots.get(key), ...c.target });
+  }
+  const touched = new Set(cells.flatMap((c) => [
+    ...splitJobdesk(c.target.kitchenStation), ...splitJobdesk(c.before),
+  ]));
+  const relevant = positions.filter((p) => p.jobdesks.some((j) => touched.has(j)));
+
+  const warnings = [];
+  for (const date of dates) {
+    const held = [...slots]
+      .filter(([key, slot]) => key.endsWith(`|${date}`) && !slot.isOffDay)
+      .flatMap(([, slot]) => splitJobdesk(slot.kitchenStation));
+    for (const p of relevant) {
+      const empty = p.jobdesks.filter((j) => !held.includes(j));
+      const double = p.jobdesks.filter((j) => held.filter((h) => h === j).length > 1);
+      if (empty.length) warnings.push(`${dayName(date)} ${date}, ${p.name}: belum ada yang memegang ${empty.join(', ')}.`);
+      if (double.length) warnings.push(`${dayName(date)} ${date}, ${p.name}: ${double.join(', ')} dipegang lebih dari satu orang.`);
+    }
+  }
+  return warnings;
+}
+
 const sameSlot = (current, target) => {
   if (!current) return false;
+  if (target.kitchenStation !== undefined && (current.kitchenStation || null) !== target.kitchenStation) return false;
   if (target.isOffDay) return Boolean(current.isOffDay);
   return !current.isOffDay && current.shiftId === target.shiftId;
 };
@@ -93,7 +143,7 @@ const TOOLS = [
     type: 'function',
     function: {
       name: 'lihat_jadwal',
-      description: `Jadwal shift yang tersimpan: per tanggal dan pegawai, shift apa atau libur. Maksimal ${MAX_VIEW_DAYS} hari. Pakai sebelum mengusulkan perubahan bila perlu tahu jadwal sekarang, mis. untuk menukar jadwal dua pegawai.`,
+      description: `Jadwal shift yang tersimpan: per tanggal dan pegawai, shift apa atau libur, dan jobdesk-nya, plus rekap berapa kali tiap pegawai memegang tiap jobdesk. Maksimal ${MAX_VIEW_DAYS} hari. Pakai sebelum mengusulkan perubahan bila perlu tahu jadwal sekarang, mis. untuk menukar jadwal dua pegawai atau membagi jobdesk.`,
       parameters: {
         type: 'object',
         properties: {
@@ -110,7 +160,7 @@ const TOOLS = [
     type: 'function',
     function: {
       name: 'usulkan_perubahan_jadwal',
-      description: `Siapkan perubahan jadwal untuk dikonfirmasi admin. TIDAK menyimpan apa pun: admin menyimpannya dengan tombol "Terapkan". Satu item = satu pegawai, satu tanggal atau rentang tanggal, menjadi satu shift atau libur. Untuk menukar jadwal dua pegawai, kirim dua item. Maksimal ${MAX_CHANGE_CELLS} hari-pegawai sekali usul.`,
+      description: `Siapkan perubahan jadwal dan/atau jobdesk untuk dikonfirmasi admin. TIDAK menyimpan apa pun: admin menyimpannya dengan tombol "Terapkan". Satu item = satu pegawai, satu tanggal atau rentang tanggal, menjadi satu shift, libur, dan/atau jobdesk tertentu. Isi jobdesk saja bila shift-nya tidak berubah. Untuk menukar jadwal dua pegawai, kirim dua item. Maksimal ${MAX_CHANGE_CELLS} hari-pegawai sekali usul.`,
       parameters: {
         type: 'object',
         properties: {
@@ -124,6 +174,11 @@ const TOOLS = [
                 end: { type: 'string', description: 'Tanggal akhir (inklusif) bila rentang. Kosongkan untuk satu hari.' },
                 shiftId: { type: 'integer', description: 'ID shift tujuan dari daftar shift. Kosongkan bila libur.' },
                 libur: { type: 'boolean', description: 'true untuk menjadikan hari itu libur' },
+                jobdesk: {
+                  type: 'array',
+                  items: { type: 'string' },
+                  description: 'Nama jobdesk persis dari daftar jobdesk; boleh lebih dari satu (rangkap). Daftar kosong = hapus jobdesk. Jangan diisi bila jobdesk tidak diubah.',
+                },
               },
               required: ['employeeName', 'start'],
             },
@@ -152,7 +207,7 @@ async function lihatJadwal(args, { today, shiftsById }) {
       ...(department ? { user: { department } } : {}),
     },
     select: {
-      userId: true, date: true, shiftId: true, isOffDay: true, temporaryDepartment: true,
+      userId: true, date: true, shiftId: true, isOffDay: true, kitchenStation: true, temporaryDepartment: true,
       user: { select: { fullName: true, department: true } },
     },
     orderBy: [{ date: 'asc' }],
@@ -173,8 +228,16 @@ async function lihatJadwal(args, { today, shiftsById }) {
       nama: r.user.fullName,
       departemen: r.temporaryDepartment || r.user.department,
       jadwal: describeSlot(r, shiftsById),
+      jobdesk: (!r.isOffDay && r.kitchenStation) || null,
       shiftId: r.isOffDay ? null : r.shiftId,
     }));
+  const jobdeskCounts = {};
+  for (const r of all) {
+    for (const j of splitJobdesk(r.jobdesk)) {
+      jobdeskCounts[r.nama] = jobdeskCounts[r.nama] || {};
+      jobdeskCounts[r.nama][j] = (jobdeskCounts[r.nama][j] || 0) + 1;
+    }
+  }
   const list = all.slice(0, MAX_VIEW_ROWS);
 
   const base = {
@@ -194,11 +257,12 @@ async function lihatJadwal(args, { today, shiftsById }) {
       ...(all.length > list.length ? { peringatan: `Hanya ${list.length} baris pertama yang ditampilkan. Persempit periode atau pegawainya.` } : {}),
       ...(all.length === 0 ? { catatan: 'Belum ada jadwal tersimpan di periode ini.' } : {}),
       jadwal: list,
+      ...(Object.keys(jobdeskCounts).length ? { rekapJobdeskPeriodeIni: jobdeskCounts } : {}),
     },
   };
 }
 
-async function usulkanPerubahanJadwal(args, { today, shiftsById }) {
+async function usulkanPerubahanJadwal(args, { today, shiftsById, positions = [] }) {
   const items = Array.isArray(args.perubahan) ? args.perubahan : [];
   if (items.length === 0) throw new ToolInputError('perubahan wajib berisi minimal satu item.');
 
@@ -209,8 +273,11 @@ async function usulkanPerubahanJadwal(args, { today, shiftsById }) {
     const isOffDay = item.libur === true;
     const shiftId = item.shiftId === undefined || item.shiftId === null || item.shiftId === '' ? null : Number(item.shiftId);
     if (isOffDay && shiftId !== null) throw new ToolInputError(`${label}: pilih salah satu, shiftId atau libur.`);
-    if (!isOffDay && shiftId === null) throw new ToolInputError(`${label}: isi shiftId, atau libur: true.`);
-    if (!isOffDay && !shiftsById.has(shiftId)) {
+    const hasJobdesk = item.jobdesk !== undefined && item.jobdesk !== null;
+    if (isOffDay && hasJobdesk) throw new ToolInputError(`${label}: pegawai yang libur tidak bisa diberi jobdesk.`);
+    if (!isOffDay && shiftId === null && !hasJobdesk) throw new ToolInputError(`${label}: isi shiftId, jobdesk, atau libur: true.`);
+    const jobdesk = hasJobdesk ? { kitchenStation: resolveJobdesk(item.jobdesk, positions, label) } : {};
+    if (shiftId !== null && !shiftsById.has(shiftId)) {
       throw new ToolInputError(`${label}: shiftId ${item.shiftId} tidak ada. Pakai ID dari daftar shift.`);
     }
 
@@ -229,7 +296,7 @@ async function usulkanPerubahanJadwal(args, { today, shiftsById }) {
     const employee = await resolveEmployee(item.employeeName, { activeOnly: true });
     if (!employee) throw new ToolInputError(`${label}: employeeName wajib diisi.`);
     for (const date of dateRange(start, end)) {
-      cells.push({ employee, date, target: { shiftId: isOffDay ? null : shiftId, isOffDay } });
+      cells.push({ employee, date, target: { shiftId: isOffDay ? null : shiftId, isOffDay, ...jobdesk } });
     }
   }
 
@@ -246,19 +313,43 @@ async function usulkanPerubahanJadwal(args, { today, shiftsById }) {
   }
 
   const current = await loadCurrentSchedules(cells.map((c) => c.employee.id), cells.map((c) => c.date));
+  // Item yang hanya mengisi jobdesk memakai shift yang sudah tersimpan. Hari
+  // libur / tanpa jadwal di dalam rentang dilewati dan dilaporkan.
+  const skipped = [];
+  const usable = cells.filter((c) => {
+    const now = current.get(`${c.employee.id}|${c.date}`);
+    c.before = now && !now.isOffDay ? now.kitchenStation || null : null;
+    if (c.target.isOffDay || c.target.shiftId !== null) return true;
+    if (now && !now.isOffDay && now.shiftId) {
+      c.target.shiftId = now.shiftId;
+      return true;
+    }
+    skipped.push({ nama: c.employee.fullName, tanggal: c.date, alasan: describeSlot(now, shiftsById) });
+    return false;
+  });
+  if (usable.length === 0) {
+    throw new ToolInputError(`Jobdesk hanya bisa diberikan pada hari kerja yang sudah dijadwalkan. ${skipped.slice(0, 10).map((s) => `${s.nama} ${s.tanggal}: ${s.alasan}`).join('; ')}.`);
+  }
+
+  const withJobdesk = (label, station) => `${label} · ${station || 'tanpa jobdesk'}`;
   const changes = [];
   const unchanged = [];
-  for (const c of cells.sort((a, b) => a.date.localeCompare(b.date) || a.employee.fullName.localeCompare(b.employee.fullName))) {
+  for (const c of usable.sort((a, b) => a.date.localeCompare(b.date) || a.employee.fullName.localeCompare(b.employee.fullName))) {
     const now = current.get(`${c.employee.id}|${c.date}`) || null;
+    const setsJobdesk = c.target.kitchenStation !== undefined;
     const row = {
       userId: c.employee.id,
       nama: c.employee.fullName,
       tanggal: c.date,
       hari: dayName(c.date),
-      sebelum: now ? { shiftId: now.isOffDay ? null : now.shiftId, isOffDay: Boolean(now.isOffDay) } : null,
-      sebelumLabel: describeSlot(now, shiftsById),
+      sebelum: now ? {
+        shiftId: now.isOffDay ? null : now.shiftId,
+        isOffDay: Boolean(now.isOffDay),
+        ...(setsJobdesk && { kitchenStation: c.before }),
+      } : null,
+      sebelumLabel: setsJobdesk && now && !now.isOffDay ? withJobdesk(describeSlot(now, shiftsById), c.before) : describeSlot(now, shiftsById),
       sesudah: c.target,
-      sesudahLabel: describeSlot(c.target, shiftsById),
+      sesudahLabel: setsJobdesk ? withJobdesk(describeSlot(c.target, shiftsById), c.target.kitchenStation) : describeSlot(c.target, shiftsById),
     };
     (sameSlot(now, c.target) ? unchanged : changes).push(row);
   }
@@ -270,9 +361,14 @@ async function usulkanPerubahanJadwal(args, { today, shiftsById }) {
         status: 'tidak ada usulan',
         pesan: 'Semua jadwal yang diminta sudah sesuai, tidak ada yang perlu diubah.',
         sudahSesuai: summary(unchanged),
+        ...(skipped.length ? { dilewati: skipped } : {}),
       },
     };
   }
+
+  const warnings = usable.some((c) => c.target.kitchenStation !== undefined)
+    ? await checkJobdeskCoverage(usable, positions)
+    : [];
 
   const proposal = {
     type: 'schedule_change',
@@ -280,6 +376,8 @@ async function usulkanPerubahanJadwal(args, { today, shiftsById }) {
     status: 'pending',
     changes,
     unchanged: summary(unchanged),
+    ...(skipped.length ? { skipped } : {}),
+    ...(warnings.length ? { warnings } : {}),
   };
   return {
     source: proposal,
@@ -288,6 +386,8 @@ async function usulkanPerubahanJadwal(args, { today, shiftsById }) {
       pesan: 'Usulan BELUM disimpan. Tampil sebagai kartu di bawah jawaban dengan tombol "Terapkan" dan "Batalkan". Jangan bilang jadwal sudah diubah.',
       perubahan: summary(changes),
       ...(unchanged.length ? { sudahSesuaiTidakDiubah: summary(unchanged) } : {}),
+      ...(skipped.length ? { dilewatiKarenaTidakMasuk: skipped } : {}),
+      ...(warnings.length ? { peringatanJobdesk: warnings } : {}),
     },
   };
 }
@@ -306,10 +406,23 @@ async function loadShifts() {
   return new Map(shifts.map((s) => [s.id, s]));
 }
 
+/** Posisi aktif beserta nama jobdesk-nya, untuk prompt dan validasi. */
+async function loadPositions() {
+  const positions = await prisma.position.findMany({
+    where: { isActive: true },
+    select: { name: true, jobdesks: { select: { name: true }, orderBy: { orderIndex: 'asc' } } },
+    orderBy: { name: 'asc' },
+  });
+  return positions
+    .map((p) => ({ name: p.name, jobdesks: p.jobdesks.map((j) => j.name) }))
+    .filter((p) => p.jobdesks.length > 0);
+}
+
 module.exports = {
   TOOLS,
   HANDLERS,
   loadShifts,
+  loadPositions,
   loadCurrentSchedules,
   describeSlot,
   sameSlot,

@@ -3582,6 +3582,36 @@ class RotationService {
   }
 
   /**
+   * Samakan log jobdesk Kitchen dengan jadwal yang baru diubah, supaya laporan
+   * dan pemerataan generate berikutnya menghitung jobdesk yang sebenarnya.
+   * Kegagalan hanya dicatat: jadwalnya sendiri sudah tersimpan.
+   *
+   * @param {Array<{userId:Number, date:String, isOffDay:Boolean, kitchenStation:String|null}>} cells
+   */
+  async syncKitchenJobdeskLogs(cells) {
+    try {
+      for (const iso of [...new Set(cells.map((c) => c.date))]) {
+        const date = new Date(`${iso}T00:00:00Z`);
+        const day = cells.filter((c) => c.date === iso);
+        const onDuty = await prisma.userSchedule.count({
+          where: {
+            date,
+            isOffDay: false,
+            OR: [{ user: { department: 'KITCHEN', isActive: true } }, { temporaryDepartment: 'KITCHEN' }],
+          },
+        });
+        const logs = day
+          .filter((c) => !c.isOffDay && c.kitchenStation)
+          .map((c) => this._kitchenLogRow(date, c.userId, c.kitchenStation, onDuty))
+          .filter((row) => row.roleCode); // jobdesk posisi lain (mis. Bar) tidak dicatat
+        await this._writeKitchenJobdeskLogs(logs, date, day.map((c) => c.userId));
+      }
+    } catch (err) {
+      console.warn('[rotation] Gagal menyamakan log jobdesk:', err?.message);
+    }
+  }
+
+  /**
    * Tentukan siapa dapat jobdesk apa untuk satu hari, memakai antrian tetap.
    *
    * Aturan (v3 — pemerataan huruf A–D):

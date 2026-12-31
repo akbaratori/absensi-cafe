@@ -2,6 +2,7 @@ const prisma = require('../utils/database');
 const { AppError } = require('../utils/AppError');
 const attendanceAssistantService = require('./attendanceAssistantService');
 const scheduleService = require('./scheduleService');
+const rotationService = require('./rotationService');
 const auditService = require('./auditService');
 const scheduleTools = require('./scheduleAssistantTools');
 
@@ -174,6 +175,8 @@ const assertPending = (proposal) => {
 const slotMatches = (current, expected) => {
   if (!expected) return !current;
   if (!current) return false;
+  if (expected.kitchenStation !== undefined && !current.isOffDay
+    && (current.kitchenStation || null) !== expected.kitchenStation) return false;
   if (expected.isOffDay) return Boolean(current.isOffDay);
   return !current.isOffDay && current.shiftId === expected.shiftId;
 };
@@ -208,7 +211,7 @@ async function applyProposal(userId, conversationId, proposalId) {
     } else if (!c.sesudah.isOffDay && !shiftsById.has(c.sesudah.shiftId)) {
       problems.push(`shift untuk ${c.nama} tanggal ${c.tanggal} sudah tidak ada`);
     } else if (!slotMatches(now, c.sebelum)) {
-      problems.push(`jadwal ${c.nama} tanggal ${c.tanggal} sudah berubah menjadi "${scheduleTools.describeSlot(now, shiftsById)}"`);
+      problems.push(`jadwal ${c.nama} tanggal ${c.tanggal} sudah berubah menjadi "${scheduleTools.describeSlot(now, shiftsById)}${c.sesudah.kitchenStation !== undefined && now?.kitchenStation ? ` · ${now.kitchenStation}` : ''}"`);
     }
   }
   if (problems.length) {
@@ -230,8 +233,10 @@ async function applyProposal(userId, conversationId, proposalId) {
       date: c.tanggal,
       shiftId: c.sesudah.isOffDay ? null : c.sesudah.shiftId,
       isOffDay: c.sesudah.isOffDay,
-      // Hanya shift/libur yang diubah: pos dapur dan departemen sementara dipertahankan.
-      kitchenStation: !c.sesudah.isOffDay && now && !now.isOffDay ? now.kitchenStation : null,
+      // Yang tidak diusulkan dipertahankan: jobdesk dan departemen sementara.
+      kitchenStation: c.sesudah.kitchenStation !== undefined
+        ? c.sesudah.kitchenStation
+        : (!c.sesudah.isOffDay && now && !now.isOffDay ? now.kitchenStation : null),
       temporaryDepartment: now?.temporaryDepartment ?? null,
     };
   });
@@ -245,9 +250,13 @@ async function applyProposal(userId, conversationId, proposalId) {
   }
 
   const failedKey = new Set(result.failed.map((f) => `${f.userId}|${f.date}`));
+  const savedCells = payload.filter((p) => !failedKey.has(`${p.userId}|${p.date}`));
+  if (changes.some((c) => c.sesudah.kitchenStation !== undefined)) {
+    await rotationService.syncKitchenJobdeskLogs(savedCells);
+  }
   await auditService.logScheduleBulkChange(
     userId,
-    payload.filter((p) => !failedKey.has(`${p.userId}|${p.date}`)),
+    savedCells,
     { via: 'TANYA_AI', conversationId, proposalId },
   );
 

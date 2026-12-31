@@ -10,7 +10,9 @@ jest.mock('../src/utils/database', () => ({
   $disconnect: jest.fn(),
   user: { findUnique: jest.fn(), findMany: jest.fn() },
   shift: { findMany: jest.fn() },
-  userSchedule: { findMany: jest.fn(), upsert: jest.fn() },
+  position: { findMany: jest.fn() },
+  kitchenJobdeskLog: { deleteMany: jest.fn(), createMany: jest.fn() },
+  userSchedule: { findMany: jest.fn(), upsert: jest.fn(), count: jest.fn().mockResolvedValue(2) },
   manualOffDay: { deleteMany: jest.fn() },
   auditLog: { create: jest.fn(), createMany: jest.fn() },
   aiConversation: { findMany: jest.fn(), findFirst: jest.fn(), create: jest.fn(), update: jest.fn(), deleteMany: jest.fn() },
@@ -76,6 +78,12 @@ beforeEach(() => {
   axios.post.mockReset();
   glmService.apiKey = 'test-key';
   prisma.shift.findMany.mockResolvedValue(SHIFTS);
+  prisma.position.findMany.mockResolvedValue([
+    { name: 'Bar', jobdesks: [] },
+    { name: 'Dapur', jobdesks: [{ name: 'Main Cook' }, { name: 'Support Cook' }, { name: 'Runner / Area' }] },
+  ]);
+  prisma.kitchenJobdeskLog.deleteMany.mockReset();
+  prisma.kitchenJobdeskLog.createMany.mockReset();
   prisma.user.findMany.mockReset().mockImplementation(async ({ where } = {}) => (
     where?.id?.in ? USERS.filter((u) => where.id.in.includes(u.id)) : USERS
   ));
@@ -142,7 +150,7 @@ describe('Tanya AI: usulan perubahan jadwal', () => {
       [{ employeeName: 'Andi Lama', start: D1, shiftId: 1 }, /Tidak ada pegawai aktif/],
       [{ employeeName: 'Budi', start: '2026-02-30', shiftId: 1 }, /tanggal YYYY-MM-DD yang valid/],
       [{ employeeName: 'Budi', start: D1, shiftId: 1, libur: true }, /pilih salah satu/],
-      [{ employeeName: 'Budi', start: D1 }, /isi shiftId/],
+      [{ employeeName: 'Budi', start: D1 }, /isi shiftId, jobdesk/],
     ];
     for (const [item, pattern] of cases) {
       axios.post.mockReset()
@@ -175,6 +183,85 @@ describe('Tanya AI: usulan perubahan jadwal', () => {
     expect(toolResult().jadwal.map((r) => [r.nama, r.jadwal])).toEqual([
       ['Budi Santoso', 'Shift 1 (Pagi) 08:15–20:00'],
       ['Siti Aminah', 'Libur'],
+    ]);
+  });
+});
+
+describe('Tanya AI: jobdesk', () => {
+  const working = (station, extra = {}) => row(2, D1, 2, false, { kitchenStation: station, ...extra });
+
+  it('mengusulkan jobdesk tanpa mengubah shift, dan melaporkan jobdesk yang kosong', async () => {
+    prisma.userSchedule.findMany.mockResolvedValue([working('Main Cook'), row(2, D2, null, true)]);
+    const { res } = await makeProposal([{ employeeName: 'Siti', start: D1, end: D2, jobdesk: ['support cook', 'Runner / Area'] }]);
+
+    const [proposal] = res.body.data.sources;
+    expect(proposal.changes).toEqual([expect.objectContaining({
+      tanggal: D1,
+      sebelum: { shiftId: 2, isOffDay: false, kitchenStation: 'Main Cook' },
+      sebelumLabel: 'Shift 2 (Siang) 11:00–23:00 · Main Cook',
+      sesudah: { shiftId: 2, isOffDay: false, kitchenStation: 'Support Cook + Runner / Area' },
+      sesudahLabel: 'Shift 2 (Siang) 11:00–23:00 · Support Cook + Runner / Area',
+    })]);
+    expect(proposal.skipped).toEqual([expect.objectContaining({ tanggal: D2, alasan: 'Libur' })]);
+    expect(proposal.warnings).toEqual([expect.stringMatching(/Dapur: belum ada yang memegang Main Cook/)]);
+    expect(toolResult().peringatanJobdesk).toEqual(proposal.warnings);
+    expect(axios.post.mock.calls[0][1].messages[0].content).toContain('- Dapur: Main Cook; Support Cook; Runner / Area');
+    expect(prisma.userSchedule.upsert).not.toHaveBeenCalled();
+  });
+
+  it('jobdesk ganda dilaporkan; jobdesk yang sudah sama tidak diusulkan', async () => {
+    prisma.userSchedule.findMany.mockResolvedValue([working('Main Cook'), row(1, D1, 1, false, { kitchenStation: 'Support Cook + Runner / Area' })]);
+    const first = await makeProposal([{ employeeName: 'Siti', start: D1, jobdesk: ['Main Cook', 'Support Cook'] }]);
+    expect(first.res.body.data.sources[0].warnings).toEqual([expect.stringMatching(/Support Cook dipegang lebih dari satu/)]);
+
+    axios.post.mockReset();
+    const same = await makeProposal([{ employeeName: 'Siti', start: D1, jobdesk: ['Main Cook'] }]);
+    expect(same.res.body.data.sources).toEqual([]);
+  });
+
+  it('nama jobdesk salah, libur + jobdesk, dan hari tanpa jadwal dikembalikan ke model', async () => {
+    prisma.userSchedule.findMany.mockResolvedValue([row(2, D1, null, true)]);
+    for (const [item, pattern] of [
+      [{ employeeName: 'Siti', start: D1, jobdesk: ['Barista'] }, /"Barista" tidak ada. Pilihan: Main Cook/],
+      [{ employeeName: 'Siti', start: D1, jobdesk: 'Main Cook' }, /harus berupa daftar/],
+      [{ employeeName: 'Siti', start: D1, libur: true, jobdesk: ['Main Cook'] }, /libur tidak bisa diberi jobdesk/],
+      [{ employeeName: 'Siti', start: D1, jobdesk: ['Main Cook'] }, /hari kerja yang sudah dijadwalkan.*Libur/],
+    ]) {
+      axios.post.mockReset()
+        .mockResolvedValueOnce(toolCall('usulkan_perubahan_jadwal', { perubahan: [item] }))
+        .mockResolvedValueOnce(answer('x'));
+      await chat('jobdesk');
+      expect(toolResult().error).toMatch(pattern);
+    }
+  });
+
+  it('lihat_jadwal menyertakan jobdesk dan rekapnya', async () => {
+    prisma.userSchedule.findMany.mockResolvedValue([working('Main Cook + Runner / Area'), row(2, D2, 2, false, { kitchenStation: 'Main Cook' })]);
+    axios.post.mockResolvedValueOnce(toolCall('lihat_jadwal', { start: D1, end: D2 })).mockResolvedValueOnce(answer('x'));
+    await chat('jobdesk siti');
+    expect(toolResult().jadwal[0].jobdesk).toBe('Main Cook + Runner / Area');
+    expect(toolResult().rekapJobdeskPeriodeIni).toEqual({ 'Siti Aminah': { 'Main Cook': 2, 'Runner / Area': 1 } });
+  });
+
+  it('Terapkan menyimpan jobdesk dan log dapur; ditolak bila jobdesk sudah diubah', async () => {
+    prisma.userSchedule.findMany.mockResolvedValue([working('Main Cook')]);
+    const { saved } = await makeProposal([{ employeeName: 'Siti', start: D1, jobdesk: ['Support Cook'] }]);
+    const proposalId = JSON.parse(saved.sources)[0].id;
+    storeMessage(saved);
+
+    prisma.userSchedule.findMany.mockResolvedValue([working('Runner / Area')]);
+    const stale = await act('apply', proposalId);
+    expect(stale.status).toBe(409);
+    expect(stale.body.error.message).toMatch(/Runner \/ Area/);
+    expect(prisma.userSchedule.upsert).not.toHaveBeenCalled();
+
+    prisma.userSchedule.findMany.mockResolvedValue([working('Main Cook')]);
+    expect((await act('apply', proposalId)).body.data.status).toBe('applied');
+    expect(prisma.userSchedule.upsert.mock.calls[0][0].create).toMatchObject({
+      userId: 2, shiftId: 2, kitchenStation: 'Support Cook', isManualOverride: true,
+    });
+    expect(prisma.kitchenJobdeskLog.createMany.mock.calls[0][0].data).toEqual([
+      expect.objectContaining({ userId: 2, roleCode: 'SUPPORT', packagesAssigned: 'Support Cook' }),
     ]);
   });
 });

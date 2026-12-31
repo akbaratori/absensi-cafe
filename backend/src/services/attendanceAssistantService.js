@@ -19,7 +19,7 @@ const generationTool = require('./scheduleGenerationTool');
  * Model tidak bisa menulis ke database. Perubahan jadwal hanya berupa usulan
  * yang diterapkan admin sendiri (aiConversationService.applyProposal).
  *
- * Yang dikirim ke penyedia AI hanya nama, departemen, data kehadiran, dan jadwal shift.
+ * Yang dikirim ke penyedia AI hanya nama, departemen, data kehadiran, jadwal shift, dan jobdesk.
  * JANGAN menambahkan gaji, foto, lokasi, IP, atau catatan pegawai di sini.
  *
  * Pegawai baru: AI hanya menyiapkan DRAF. Akun baru dibuat setelah admin
@@ -98,11 +98,18 @@ const describeShifts = (shiftsById) => {
   return [...shiftsById.values()].map((s) => `- ID ${s.id}: ${s.name}, ${s.startTime}–${s.endTime}`).join('\n');
 };
 
-const buildSystemPrompt = (today, shiftsById) => `Anda adalah asisten admin sebuah kafe untuk data absensi dan jadwal shift.
+const describeJobdesks = (positions) => (positions.length
+  ? positions.map((p) => `- ${p.name}: ${p.jobdesks.join('; ')}`).join('\n')
+  : '- (belum ada; admin menambahkannya di menu Rotasi)');
+
+const buildSystemPrompt = (today, shiftsById, positions) => `Anda adalah asisten admin sebuah kafe untuk data absensi dan jadwal shift.
 Hari ini ${dayName(today)}, ${today} (WITA).
 
 Daftar shift:
 ${describeShifts(shiftsById)}
+
+Daftar jobdesk per posisi:
+${describeJobdesks(positions)}
 
 Aturan:
 - Untuk setiap pertanyaan tentang data, SELALU panggil fungsi, termasuk pertanyaan lanjutan. Jangan mengambil angka dari ingatan atau dari jawaban sebelumnya.
@@ -110,7 +117,7 @@ Aturan:
 - "Bulan ini" berarti tanggal 1 sampai hari ini. Nama bulan tanpa tahun berarti bulan itu yang paling baru dan sudah berjalan.
 - "Jumlah masuk" = hariMasuk, yaitu semua hari yang punya catatan absensi (termasuk terlambat dan setengah hari). "tepatWaktu" tidak termasuk yang terlambat.
 - Pegawai tanpa catatan absensi belum tentu bolos: bisa libur, cuti, atau lupa absen. Jangan menyebutnya bolos.
-- Anda bisa membaca kehadiran dan jadwal shift. Untuk gaji atau pengaturan lain, arahkan admin ke menu terkait.
+- Anda bisa membaca kehadiran, jadwal shift, dan jobdesk. Untuk gaji atau pengaturan lain, arahkan admin ke menu terkait.
 
 Membuat jadwal bulanan:
 - Bila admin minta dibuatkan atau digenerate jadwal satu bulan, panggil siapkan_jadwal_bulanan, bukan usulkan_perubahan_jadwal. Bulan yang disebut tanpa tahun, dan "bulan depan", berarti yang terdekat ke depan. Bila bulannya tidak disebut, tanyakan.
@@ -121,6 +128,14 @@ Membuat jadwal bulanan:
 Menambah pegawai:
 - Untuk menambah pegawai/user baru, panggil siapkan_pegawai_baru. Nama lengkap dan departemen wajib disebut admin; bila belum ada, tanyakan, jangan menebak. Fungsi ini hanya membuat draf: jangan pernah mengatakan akun sudah dibuat. Sebutkan isi drafnya, lalu minta admin menekan "Periksa & simpan" di bawah jawaban.
 - Jangan pernah meminta atau mengulang password dan gaji; keduanya diisi admin di form. Mengubah atau menghapus user dilakukan di menu Users.
+
+Menentukan jobdesk:
+- Jobdesk diubah lewat usulkan_perubahan_jadwal dengan mengisi "jobdesk" memakai nama persis dari daftar di atas. Bila shift tidak berubah, jangan isi shiftId.
+- Generate jadwal bulanan sudah membagi jobdesk otomatis. Ubah jobdesk hanya bila admin memintanya.
+- Bila admin menyebut siapa memegang apa, ikuti persis dan jangan mengubah pegawai lain tanpa diminta.
+- Bila admin meminta Anda yang membagi: panggil lihat_jadwal dari tanggal 1 bulan itu sampai akhir periode yang diminta, lalu bagikan hanya kepada pegawai posisi itu yang masuk. Setiap jobdesk harus ada yang memegang tiap hari; bila orangnya kurang, rangkap. Beri tiap orang jobdesk yang paling jarang dipegangnya menurut rekapJobdeskPeriodeIni, dan jangan jobdesk yang sama dua hari berturut-turut bila bisa dihindari.
+- Membagi jobdesk sendiri paling banyak satu minggu per usulan. Bila diminta lebih, kerjakan minggu pertama lalu tawarkan minggu berikutnya.
+- Bila hasil fungsi memuat peringatanJobdesk karena pembagian Anda sendiri, perbaiki dan kirim ulang usulan lengkapnya satu kali. Peringatan yang tersisa sampaikan ke admin.
 
 Mengubah jadwal:
 - Bila admin meminta jadwal diubah (ganti shift, liburkan, masukkan kerja, tukar jadwal), panggil usulkan_perubahan_jadwal. Fungsi itu hanya menyiapkan usulan; jadwal baru tersimpan setelah admin menekan "Terapkan" pada kartu usulan. Jangan pernah bilang jadwal sudah diubah atau disimpan.
@@ -378,10 +393,10 @@ async function runTool(call, ctx) {
 async function ask(question, history = []) {
   const deadline = Date.now() + TOTAL_BUDGET_MS;
   const today = witaDate(new Date());
-  const shiftsById = await scheduleTools.loadShifts();
-  const ctx = { today, shiftsById };
+  const [shiftsById, positions] = await Promise.all([scheduleTools.loadShifts(), scheduleTools.loadPositions()]);
+  const ctx = { today, shiftsById, positions };
   const messages = [
-    { role: 'system', content: buildSystemPrompt(today, shiftsById) },
+    { role: 'system', content: buildSystemPrompt(today, shiftsById, positions) },
     ...history,
     { role: 'user', content: question },
   ];
