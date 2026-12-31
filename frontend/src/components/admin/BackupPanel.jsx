@@ -126,11 +126,12 @@ export default function BackupPanel({ date, positions = [], onClose }) {
 
       if (originPositionId && origin && origin.id !== parseInt(selectedPositionId)) {
         // Backup user punya posisi asal berbeda - masuk step 2
-        const res = await rotationService.getBackupCandidates(date, origin.id);
+        const res = await rotationService.getBackupCandidates(date, origin.id, chosen.currentShiftNumber || undefined);
         setChainInfo({
           backupUserName:     chosen.fullName,
           originPositionId:   origin.id,
           originPositionName: origin.name,
+          originShiftNumber:  chosen.currentShiftNumber,
           originAbsentUserId: parseInt(backupUserId),
         });
         setChainCandidates(res.data.data || []);
@@ -160,6 +161,7 @@ export default function BackupPanel({ date, positions = [], onClose }) {
         absentUserId:     chainInfo.originAbsentUserId,
         backupUserId:     parseInt(chainBackupUserId),
         absentPositionId: chainInfo.originPositionId,
+        shiftNumber:      chainInfo.originShiftNumber || undefined,
         notes: chainNotes || ('Backup chain - ' + chainInfo.backupUserName + ' dipindahkan ke posisi lain'),
       });
       toast.success('Backup chain untuk ' + chainInfo.originPositionName + ' berhasil disimpan');

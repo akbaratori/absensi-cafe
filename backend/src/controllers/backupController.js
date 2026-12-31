@@ -154,10 +154,13 @@ class BackupController {
       throw new AppError('Field date, absentUserId, backupUserId, absentPositionId wajib diisi', 400, 'VALIDATION_ERROR');
     }
 
-    // Shift yang membutuhkan backup (default 1). Bisa 2 jika backup diambil dari shift 1.
-    const shiftNum = parseInt(shiftNumber) || 1;
-
     const dateObj = new Date(`${date}T00:00:00Z`);
+
+    // Shift yang digantikan. Bila tidak dikirim, ikuti shift pegawai yang absen
+    // minggu itu: nilai ini juga menentukan jam masuk pegawai backup saat absen.
+    const shiftNum = parseInt(shiftNumber)
+      || await this._weeklyShiftOf(parseInt(absentUserId), parseInt(absentPositionId), dateObj)
+      || 1;
 
     // Cek tidak boleh backup diri sendiri
     if (parseInt(absentUserId) === parseInt(backupUserId)) {
@@ -236,6 +239,17 @@ class BackupController {
     await this._assignBackupJobdesk(parseInt(backupUserId), parseInt(absentUserId), parseInt(absentPositionId), dateObj);
 
     return { ...backup, absentUser, backupUser, absentPosition: position };
+  }
+
+  /** Nomor shift pegawai di jadwal mingguan posisi itu; null bila belum dijadwalkan. */
+  async _weeklyShiftOf(userId, positionId, dateObj) {
+    const weekStart = new Date(dateObj);
+    weekStart.setUTCDate(dateObj.getUTCDate() - ((dateObj.getUTCDay() + 6) % 7));
+    const row = await prisma.weeklySchedule.findUnique({
+      where: { positionId_weekStart_userId: { positionId, weekStart, userId } },
+      select: { shiftNumber: true },
+    });
+    return row?.shiftNumber || null;
   }
 
   /**
@@ -552,6 +566,7 @@ class BackupController {
             select: {
               userId: true,
               positionId: true,
+              shiftNumber: true,
               position: { select: { name: true } },
             },
           })
@@ -561,6 +576,7 @@ class BackupController {
         scheduleByUser.set(s.userId, {
           name: s.position?.name || 'Posisi lain',
           positionId: s.positionId,
+          shiftNumber: s.shiftNumber,
         });
       }
 
@@ -568,6 +584,7 @@ class BackupController {
         ...c,
         currentPosition: scheduleByUser.get(c.id)?.name || null,
         currentPositionId: scheduleByUser.get(c.id)?.positionId || null,
+        currentShiftNumber: scheduleByUser.get(c.id)?.shiftNumber || null,
         isFromKitchen: c.department === 'KITCHEN',
         // Prioritas: user yang terjadwal di posisi yang sama pada shift lebih awal.
         // Berguna saat shift 2 butuh backup → kandidat dari shift 1 posisi yang sama.

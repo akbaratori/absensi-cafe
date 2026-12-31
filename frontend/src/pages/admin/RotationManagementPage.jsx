@@ -271,10 +271,9 @@ function MonthCalendar({ month, understaffed, roster, users, positionId, onAssig
 }
 
 // ─── Backup Assign Modal ───────────────────────────────────────────────────────
-// Backend requires: { date, absentUserId, backupUserId, absentPositionId }
-// "issues" from generateMonth only contains { date, shiftNumber, missing } — no absentUserId
+// "issues" berasal dari generate: { date, shiftNumber, missing, offUsers }
 // So we ask admin to pick: (1) who is absent from that shift's roster, (2) who will backup
-function BackupModal({ date, issues, roster, users, positionId, onClose, onSaved }) {
+function BackupModal({ date, issues, roster, users, positionId, monthSchedule, onClose, onSaved }) {
   // Per shift: { absentUserId, backupUserId }
   const [assignments, setAssignments] = useState({});
   const [saving, setSaving] = useState(false);
@@ -287,8 +286,14 @@ function BackupModal({ date, issues, roster, users, positionId, onClose, onSaved
   for (const u of (users || [])) nameMap[u.id] = getUserName(u);
   const resolveName = (id) => nameMap[id] || `#${id}`;
 
-  // Roster members per shift — use shiftNumber (from backend) OR shift (local state field)
-  const rosterByShift = (shiftNum) => (roster || []).filter((r) => (r.shiftNumber || r.shift || 1) === shiftNum);
+  // Pegawai shift itu pada tanggal ini: yang libur dulu, lalu yang terjadwal
+  // masuk (bila mendadak absen). Bukan dari roster, karena shift berganti tiap minggu.
+  const absentOptions = (issue) => [...new Set([
+    ...(issue.offUsers || []),
+    ...(monthSchedule || [])
+      .filter((s) => s.date === date && !s.isOffDay && s.shiftNumber === issue.shiftNumber)
+      .map((s) => s.userId),
+  ])];
   const rosterIdSet = new Set((roster || []).map((r) => r.userId));
 
   // Candidates for backup: all non-admin users
@@ -316,6 +321,7 @@ function BackupModal({ date, issues, roster, users, positionId, onClose, onSaved
           absentUserId: parseInt(v.absentUserId),
           backupUserId: parseInt(v.backupUserId),
           absentPositionId: positionId,
+          shiftNumber: Number(shiftNum),
           notes: `Backup shift ${shiftNum}`,
         });
       }
@@ -349,7 +355,7 @@ function BackupModal({ date, issues, roster, users, positionId, onClose, onSaved
         </div>
         <div className="px-5 py-4 space-y-4">
           {issues.map((issue) => {
-            const shiftRoster = rosterByShift(issue.shiftNumber);
+            const absentIds = absentOptions(issue);
             const cur = assignments[issue.shiftNumber] || {};
             // Exclude selected absent user from backup candidates
             const backupCandidates = allCandidates.filter((u) => String(u.id) !== String(cur.absentUserId));
@@ -364,8 +370,8 @@ function BackupModal({ date, issues, roster, users, positionId, onClose, onSaved
                   <label className="block text-xs font-medium text-gray-600 dark:text-gray-300 mb-1">
                     Siapa yang absen / libur?
                   </label>
-                  {shiftRoster.length === 0 ? (
-                    <p className="text-xs text-gray-400 italic">Roster shift {issue.shiftNumber} kosong</p>
+                  {absentIds.length === 0 ? (
+                    <p className="text-xs text-gray-400 italic">Belum ada pegawai di shift {issue.shiftNumber} pada tanggal ini</p>
                   ) : (
                     <select
                       value={cur.absentUserId || ''}
@@ -373,9 +379,9 @@ function BackupModal({ date, issues, roster, users, positionId, onClose, onSaved
                       className="w-full px-3 py-2 border border-gray-300 dark:border-gray-600 rounded-lg text-sm bg-white dark:bg-gray-700 text-gray-800 dark:text-gray-100"
                     >
                       <option value="">-- Pilih pegawai yang absen --</option>
-                      {shiftRoster.map((r) => (
-                        <option key={r.userId} value={r.userId}>
-                          {getUserName(r.user) || resolveName(r.userId)}
+                      {absentIds.map((id) => (
+                        <option key={id} value={id}>
+                          {resolveName(id)}{issue.offUsers?.includes(id) ? ' (libur)' : ''}
                         </option>
                       ))}
                     </select>
@@ -1959,6 +1965,7 @@ export default function RotationManagementPage() {
           roster={roster}
           users={users}
           positionId={selectedPosition?.id}
+          monthSchedule={monthSchedule}
           onClose={() => setBackupModal(null)}
           onSaved={() => {
             // Remove solved understaffed

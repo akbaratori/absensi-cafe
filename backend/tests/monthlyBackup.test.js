@@ -1,6 +1,6 @@
 jest.mock('../src/utils/database', () => ({
   position: { findUnique: jest.fn() },
-  weeklySchedule: { findMany: jest.fn(), deleteMany: jest.fn() },
+  weeklySchedule: { findMany: jest.fn(), findUnique: jest.fn(), deleteMany: jest.fn() },
   employeeReplacement: { findMany: jest.fn() },
   publicHoliday: { findMany: jest.fn() },
   backupAssignment: { findMany: jest.fn(), findUnique: jest.fn(), create: jest.fn() },
@@ -99,4 +99,28 @@ test('backup dari Dapur hanya off di hari itu, jadwal mingguannya tidak dihapus'
   expect(prisma.backupAssignment.create).toHaveBeenCalledTimes(1);
   expect(prisma.weeklySchedule.deleteMany).not.toHaveBeenCalled();
   expect(prisma.userSchedule.upsert.mock.calls[0][0].where.userId_date).toEqual({ userId: WULAN, date: d('2027-01-05') });
+});
+
+test('backup harian menyimpan shift yang dikirim, atau shift pegawai yang absen minggu itu', async () => {
+  prisma.user.findUnique.mockImplementation(async ({ where }) => ({ id: where.id, fullName: 'X', department: 'BAR', isActive: true }));
+  prisma.backupAssignment.findUnique.mockResolvedValue(null);
+  prisma.backupAssignment.create.mockImplementation(async ({ data }) => data);
+  prisma.positionRoster.findMany.mockResolvedValue([]);
+  prisma.positionJobdesk.findMany.mockResolvedValue([]);
+  prisma.userSchedule.findMany.mockResolvedValue([]);
+  const save = (extra) => backupController._saveBackup({
+    date: '2027-01-10', absentUserId: BASO, backupUserId: WULAN, absentPositionId: 1, ...extra,
+  });
+
+  expect((await save({ shiftNumber: 2 })).shiftNumber).toBe(2);
+  expect(prisma.weeklySchedule.findUnique).not.toHaveBeenCalled();
+
+  prisma.weeklySchedule.findUnique.mockResolvedValue({ shiftNumber: 2 });
+  expect((await save()).shiftNumber).toBe(2);
+  // Minggu 10 Januari masih milik minggu yang mulai Senin 4 Januari.
+  expect(prisma.weeklySchedule.findUnique.mock.calls[0][0].where.positionId_weekStart_userId)
+    .toEqual({ positionId: 1, weekStart: d('2027-01-04'), userId: BASO });
+
+  prisma.weeklySchedule.findUnique.mockResolvedValue(null);
+  expect((await save()).shiftNumber).toBe(1);
 });
