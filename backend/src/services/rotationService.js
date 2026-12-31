@@ -27,6 +27,7 @@ const { loadReplacements, ownerOnDate, inactiveDatesInWeek } = require('../utils
  *
  * `roster.shiftNumber` TIDAK dipakai untuk menentukan shift hasil generate —
  * hanya sebagai catatan pengaturan admin. Lihat dokumentasi di generateWeek().
+ * Untuk mengunci pegawai di satu shift dipakai `roster.fixedShift` (_rosterShape).
  *
  * CATATAN: ini berlaku untuk rotasi SHIFT. Rotasi JOBDESK Kitchen (huruf A–D)
  * memakai aturan terpisah — TIDAK `dayOffset % n`. Fase antrian di-RESET setiap
@@ -84,6 +85,16 @@ function weeksBetween(fromDate, toDate) {
   return Math.round(
     (getMonday(toDate).getTime() - getMonday(fromDate).getTime()) / (7 * 86400000),
   );
+}
+
+/** Shift tetap dari input admin: 1, 2, atau null (ikut rotasi). */
+function parseFixedShift(value) {
+  if (value === undefined || value === null || value === '') return null;
+  const shift = Number(value);
+  if (shift !== 1 && shift !== 2) {
+    throw new AppError('Shift tetap harus 1, 2, atau kosong (ikut rotasi)', 400, 'VALIDATION_ERROR');
+  }
+  return shift;
 }
 
 /** Modulo yang selalu mengembalikan nilai non-negatif. */
@@ -441,7 +452,7 @@ class RotationService {
     const normalized = entries.map((e, index) => {
       const userId = typeof e === 'number' ? e : e?.userId;
       const shiftNumber = typeof e === 'number' ? 1 : (e?.shiftNumber || 1);
-      return { userId, shiftNumber, orderIndex: index };
+      return { userId, shiftNumber, fixedShift: parseFixedShift(e?.fixedShift), orderIndex: index };
     });
 
     const userIds = normalized.map((e) => e.userId);
@@ -459,7 +470,7 @@ class RotationService {
       prisma.positionRoster.deleteMany({ where: { positionId } }),
       ...normalized.map((e) =>
         prisma.positionRoster.create({
-          data: { positionId, userId: e.userId, orderIndex: e.orderIndex, shiftNumber: e.shiftNumber },
+          data: { positionId, userId: e.userId, orderIndex: e.orderIndex, shiftNumber: e.shiftNumber, fixedShift: e.fixedShift },
         }),
       ),
     ]);
@@ -615,7 +626,7 @@ class RotationService {
     const normalized = entries.map((e, index) => {
       const userId = typeof e === 'number' ? e : e?.userId;
       const shiftNumber = typeof e === 'number' ? 1 : (e?.shiftNumber || 1);
-      return { userId, shiftNumber, orderIndex: index };
+      return { userId, shiftNumber, fixedShift: parseFixedShift(e?.fixedShift), orderIndex: index };
     });
 
     // Dedupe userId (entri duplikat legacy/jagoan) supaya tidak melanggar
@@ -649,6 +660,7 @@ class RotationService {
             userId: e.userId,
             orderIndex: e.orderIndex,
             shiftNumber: e.shiftNumber,
+            fixedShift: e.fixedShift,
           },
         }),
       ),
@@ -708,11 +720,6 @@ class RotationService {
     return { s1Count, s2Count: total - s1Count, step: capacity };
   }
 
-  /** Langkah geser rotasi per minggu (lihat _shiftSplit). */
-  _rotationStep(position, total) {
-    return this._shiftSplit(position, total).step;
-  }
-
   /**
    * Titik acuan rotasi: (anchorWeekStart, anchorIndex) = minggu anchor memakai
    * startIndex sebesar anchorIndex. Minggu lain dihitung dari JARAK MINGGU-nya,
@@ -758,66 +765,64 @@ class RotationService {
     );
   }
 
-  /** Index rotasi untuk sebuah minggu (anchor di-resolve otomatis). */
-  _indexForWeek(position, monday, rosterLength, step) {
-    return this._indexFromAnchor(
-      this._resolveAnchor(position, monday, rosterLength, step),
-      monday,
-      rosterLength,
-      step,
-    );
+  /**
+   * Bentuk rotasi sebuah roster setelah memperhitungkan SHIFT TETAP.
+   *
+   * Pegawai dengan `fixedShift` (1/2) selalu di shift itu. Sisanya berotasi
+   * mengisi kekurangan Shift 1 dari target _shiftSplit; giliran digeser sebanyak
+   * slot rotasi tersebut supaya tetap adil. Tanpa shift tetap, hasilnya sama
+   * persis dengan rotasi biasa.
+   */
+  _rosterShape(position, rosters) {
+    const split = this._shiftSplit(position, rosters.length);
+    const fixed1 = rosters.filter((r) => r.fixedShift === 1);
+    const fixed2 = rosters.filter((r) => r.fixedShift === 2);
+    const rotating = rosters.filter((r) => r.fixedShift !== 1 && r.fixedShift !== 2);
+    if (rotating.length === rosters.length) {
+      return { fixed1, fixed2, rotating, rotatingS1: split.s1Count, ...split };
+    }
+    const rotatingS1 = Math.max(0, Math.min(split.s1Count - fixed1.length, rotating.length));
+    const s1Count = fixed1.length + rotatingS1;
+    return { fixed1, fixed2, rotating, rotatingS1, s1Count, s2Count: rosters.length - s1Count, step: rotatingS1 };
+  }
+
+  /** Titik acuan rotasi untuk roster ini (lihat _resolveAnchor). */
+  _resolveRosterAnchor(position, rosters, monday) {
+    const { rotating, step } = this._rosterShape(position, rosters);
+    return this._resolveAnchor(position, monday, rotating.length, step);
   }
 
   /**
-   * Bagi urutan rotasi menjadi Shift 1 / Shift 2 (lihat _shiftSplit untuk
-   * aturan jumlah orangnya).
+   * Siapa di Shift 1 / Shift 2 pada satu minggu — SATU perhitungan untuk
+   * generateWeek dan pratinjau, supaya keduanya tidak pernah berbeda.
    */
-  _splitShifts(rotated, position) {
-    const total = rotated.length;
-    if (!total) return { shift1Members: [], shift2Members: [] };
-
-    const { s1Count } = this._shiftSplit(position, total);
-
+  _planShifts(position, rosters, monday, anchor = null) {
+    const { fixed1, fixed2, rotating, rotatingS1, s1Count, s2Count, step } = this._rosterShape(position, rosters);
+    const resolvedAnchor = anchor || this._resolveRosterAnchor(position, rosters, monday);
+    const startIndex = this._indexFromAnchor(resolvedAnchor, monday, rotating.length, step);
+    const rotated = [...rotating.slice(startIndex), ...rotating.slice(0, startIndex)];
     return {
-      shift1Members: rotated.slice(0, s1Count),
-      shift2Members: rotated.slice(s1Count),
+      shift1Members: [...fixed1, ...rotated.slice(0, rotatingS1)],
+      shift2Members: [...fixed2, ...rotated.slice(rotatingS1)],
+      s1Count, s2Count, step, startIndex, resolvedAnchor,
     };
   }
 
   /**
    * Pratinjau rotasi untuk minggu tertentu — dipakai UI supaya admin melihat
    * siapa di Shift 1/2 MINGGU INI, bukan mengira roster = penugasan tetap.
-   * Memakai perhitungan yang sama dengan generateWeek.
    */
   buildRotationPreview(position, rosters, weekStart, anchor = null) {
-    const total = rosters.length;
-    const { s1Count, s2Count, step } = this._shiftSplit(position, total);
-    if (!total) {
-      return {
-        weekStart: toISO(getMonday(weekStart)),
-        step,
-        startIndex: 0,
-        shift1Count: 0,
-        shift2Count: 0,
-        rosterCount: 0,
-        shift1UserIds: [],
-        shift2UserIds: [],
-      };
-    }
-    const startIndex = anchor
-      ? this._indexFromAnchor(anchor, weekStart, total, step)
-      : this._indexForWeek(position, weekStart, total, step);
-    const rotated = [...rosters.slice(startIndex), ...rosters.slice(0, startIndex)];
-    const { shift1Members, shift2Members } = this._splitShifts(rotated, position);
+    const plan = this._planShifts(position, rosters, weekStart, anchor);
     return {
       weekStart: toISO(getMonday(weekStart)),
-      step,
-      startIndex,
-      rosterCount: total,
-      shift1Count: s1Count,
-      shift2Count: s2Count,
-      shift1UserIds: shift1Members.map((r) => r.userId),
-      shift2UserIds: shift2Members.map((r) => r.userId),
+      step: plan.step,
+      startIndex: plan.startIndex,
+      rosterCount: rosters.length,
+      shift1Count: plan.s1Count,
+      shift2Count: plan.s2Count,
+      shift1UserIds: plan.shift1Members.map((r) => r.userId),
+      shift2UserIds: plan.shift2Members.map((r) => r.userId),
     };
   }
 
@@ -849,11 +854,6 @@ class RotationService {
       );
     }
 
-    const totalRoster = roster.length;
-    const step = this._rotationStep(position, totalRoster);
-    const resolvedAnchor = anchor || this._resolveAnchor(position, monday, totalRoster, step);
-    const startIndex = this._indexFromAnchor(resolvedAnchor, monday, totalRoster, step);
-
     // Cari shift lewat NAMA-nya (toleran: "Shift 1", "Shift 1 (Pagi)"), bukan
     // dengan mencocokkan nama persis — nama shift berbeda antar environment.
     const shiftMap = await loadShiftMapByNumber();
@@ -864,17 +864,15 @@ class RotationService {
       throw new AppError('Data Shift 1 dan Shift 2 belum ada di database', 500, 'INTERNAL_ERROR');
     }
 
-    // Rotasi berdasarkan POSISI DI URUTAN ROTASI (orderIndex, circular), bukan
-    // berdasarkan `roster.shiftNumber` yang tersimpan.
+    // Rotasi berdasarkan POSISI DI URUTAN ROTASI (orderIndex, circular) dan
+    // `fixedShift`, bukan `roster.shiftNumber` yang tersimpan.
     //
     // PENTING: index rotasi dihitung dari TANGGAL minggu itu (`_indexFromAnchor`),
     // bukan disimpan lalu dimajukan tiap kali fungsi ini dipanggil. Karena itu
     // generate ulang untuk minggu yang sama menghasilkan jadwal yang SAMA
     // (idempoten), dan generate satu bulan tidak menukar minggu di bulan lain.
-    const idx = startIndex % roster.length;
-    const rotated = [...roster.slice(idx), ...roster.slice(0, idx)];
-
-    const { shift1Members, shift2Members } = this._splitShifts(rotated, position);
+    const { shift1Members, shift2Members, startIndex, resolvedAnchor } =
+      this._planShifts(position, roster, monday, anchor);
 
     const assignments = [
       ...shift1Members.map(({ userId }) => ({ userId, shiftNumber: 1, shiftId: shift1.id })),
@@ -938,7 +936,7 @@ class RotationService {
         })),
       });
     }
-    // Semua pemegang slot minggu ini, urut roster (_splitShifts membagi habis
+    // Semua pemegang slot minggu ini, urut roster (_planShifts membagi habis
     // roster, jadi tidak ada anggota yang tidak kebagian shift).
     const allRosterIds = [...new Set(roster.flatMap((r) => slotOwners.get(r.userId) || []))];
 
@@ -2752,9 +2750,9 @@ class RotationService {
     // benar-benar ditulis generateWeek.
     const position = await this.getPosition(positionId);
     const { rosters: effectiveRoster } = await this._resolveEffectiveRoster(positionId, monday);
-    const { s1Count: shift1Capacity, s2Count: shift2Capacity } = this._shiftSplit(
+    const { s1Count: shift1Capacity, s2Count: shift2Capacity } = this._rosterShape(
       position,
-      effectiveRoster.length,
+      effectiveRoster,
     );
 
     await this.generateWeek(positionId, monday, { skipGetSchedule: true });
@@ -2797,9 +2795,9 @@ class RotationService {
       // sama seperti generateWeek — sehingga week yang minggunya lintas bulan
       // (mis. Senin 29 Des) tetap membandingkan dengan roster bulan yang benar.
       const { rosters: effectiveRoster } = await this._resolveEffectiveRoster(positionId, monday);
-      const { s1Count: shift1Capacity, s2Count: shift2Capacity } = this._shiftSplit(
+      const { s1Count: shift1Capacity, s2Count: shift2Capacity } = this._rosterShape(
         position,
-        effectiveRoster.length,
+        effectiveRoster,
       );
 
       await this.generateWeek(positionId, monday, { skipGetSchedule: true });
@@ -3180,7 +3178,7 @@ class RotationService {
       // backup ditetapkan via _removeFromKitchenSchedule).
       const roster = await prisma.positionRoster.findFirst({
         where: { userId: ba.backupUserId },
-        select: { positionId: true, shiftNumber: true },
+        select: { positionId: true, shiftNumber: true, fixedShift: true },
       });
       if (roster) {
         const monday = getMonday(dateObj);
@@ -3199,7 +3197,7 @@ class RotationService {
               positionId: roster.positionId,
               weekStart: monday,
               userId: ba.backupUserId,
-              shiftNumber: roster.shiftNumber || 1,
+              shiftNumber: roster.fixedShift || roster.shiftNumber || 1,
               isGenerated: true,
             },
           }).catch(() => {});

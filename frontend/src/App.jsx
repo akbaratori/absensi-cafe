@@ -21,6 +21,7 @@ import AttendancePage from './pages/employee/AttendancePage';
 // tidak ikut mengunduh halaman admin.
 const LeavePage = lazyWithRetry(() => import('./pages/employee/LeavePage'));
 const MySchedulePage = lazyWithRetry(() => import('./pages/employee/MySchedulePage'));
+const TeamSchedulePage = lazyWithRetry(() => import('./pages/employee/TeamSchedulePage'));
 const OvertimePage = lazyWithRetry(() => import('./pages/employee/OvertimePage'));
 const AdminDashboardPage = lazyWithRetry(() => import('./pages/admin/AdminDashboardPage'));
 const UsersPage = lazyWithRetry(() => import('./pages/admin/UsersPage'));
@@ -144,6 +145,15 @@ function App() {
               element={
                 <EmployeeRoute>
                   <MySchedulePage />
+                </EmployeeRoute>
+              }
+            />
+
+            <Route
+              path="/full-schedule"
+              element={
+                <EmployeeRoute>
+                  <TeamSchedulePage />
                 </EmployeeRoute>
               }
             />

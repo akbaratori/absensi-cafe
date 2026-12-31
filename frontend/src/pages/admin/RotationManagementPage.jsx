@@ -985,7 +985,7 @@ export default function RotationManagementPage() {
         const snap = res.data?.data?.roster || [];
         setEditRoster(
           snap.length
-            ? snap.map((r) => ({ userId: r.userId, user: r.user, shiftNumber: r.shiftNumber }))
+            ? snap.map((r) => ({ userId: r.userId, user: r.user, shiftNumber: r.shiftNumber, fixedShift: r.fixedShift }))
             : (roster || []).map((r) => ({ ...r })),
         );
       } catch (err) {
@@ -1004,16 +1004,17 @@ export default function RotationManagementPage() {
       const entries = editRoster.map((r, i) => ({
         userId: r.userId,
         shiftNumber: r.shiftNumber || (i < (selectedPosition?.rotationPreview?.shift1Count ?? selectedPosition?.shift1Capacity ?? 1) ? 1 : 2),
+        fixedShift: r.fixedShift ?? null,
       }));
 
       if (editRosterMonth) {
         // Simpan snapshot roster untuk BULAN yang dibuka — hanya menyentuh
         // tabel bulanan, tidak mengubah roster bulan berjalan.
         await rotationService.saveRosterMonth(selectedPosition.id, editRosterMonth, entries);
-        toast.success(`Roster bulan ${editRosterMonth} berhasil disimpan`);
+        toast.success(`Roster bulan ${editRosterMonth} disimpan. Generate Jadwal untuk menerapkannya.`);
       } else {
         await rotationService.setRoster(selectedPosition.id, entries);
-        toast.success('Roster berhasil disimpan');
+        toast.success('Roster disimpan. Generate Jadwal untuk menerapkannya.');
       }
       setRosterModal(false);
       openPosition(selectedPosition);
@@ -1216,6 +1217,12 @@ export default function RotationManagementPage() {
     setEditRoster([...editRoster, { userId: user.id, user }]);
   };
   const removeFromRoster = (userId) => setEditRoster(editRoster.filter((r) => r.userId !== userId));
+  const setFixedShift = (userId, fixedShift) =>
+    setEditRoster(editRoster.map((r) => (r.userId === userId ? { ...r, fixedShift } : r)));
+  // Semua pegawai dikunci di shift yang sama → shift satunya tidak ada orangnya.
+  const emptyFixedShift = editRoster.length > 1
+    ? [1, 2].find((n) => editRoster.every((r) => r.fixedShift === 3 - n))
+    : undefined;
   const moveRoster = (idx, dir) => {
     const next = [...editRoster];
     const target = idx + dir;
@@ -1389,7 +1396,7 @@ export default function RotationManagementPage() {
                         <p className="text-xs text-gray-400">Kosong</p>
                       ) : shift1Roster.map((r, i) => (
                         <div key={r.userId} className="text-sm text-gray-700 dark:text-gray-200 py-0.5">
-                          {i + 1}. {getUserName(r.user) || `User ${r.userId}`}
+                          {i + 1}. {getUserName(r.user) || `User ${r.userId}`}{r.fixedShift ? ' 📌' : ''}
                         </div>
                       ))}
                     </div>
@@ -1403,7 +1410,7 @@ export default function RotationManagementPage() {
                         <p className="text-xs text-gray-400">Kosong</p>
                       ) : shift2Roster.map((r, i) => (
                         <div key={r.userId} className="text-sm text-gray-700 dark:text-gray-200 py-0.5">
-                          {i + 1}. {getUserName(r.user) || `User ${r.userId}`}
+                          {i + 1}. {getUserName(r.user) || `User ${r.userId}`}{r.fixedShift ? ' 📌' : ''}
                         </div>
                       ))}
                     </div>
@@ -1414,7 +1421,7 @@ export default function RotationManagementPage() {
                     pratinjau. Tanpa keterangan ini admin mengira daftar S1/S2
                     bersifat tetap dan tidak tahu bisa dipindah. */}
                 <p className="text-[11px] text-gray-500 dark:text-gray-400 mt-2">
-                  Pembagian di atas hasil rotasi otomatis minggu {previewWeek}. Untuk memindahkan
+                  Pembagian di atas hasil rotasi otomatis minggu {previewWeek} (📌 = shift tetap). Untuk memindahkan
                   pegawai ke shift lain, pakai <b>🔁 Ubah Shift</b> (bisa beberapa tanggal sekaligus)
                   atau klik tanggal di kalender di bawah.
                 </p>
@@ -1779,7 +1786,8 @@ export default function RotationManagementPage() {
                 ? ` (jumlah orang per shift mengikuti jumlah staff: ${selectedPosition?.rosters?.length || 0} staff → ${selectedPosition?.rotationPreview?.shift1Count ?? '-'}/${selectedPosition?.rotationPreview?.shift2Count ?? '-'})`
                 : ''}.
               Badge S1/S2 menunjukkan posisi tiap orang pada minggu ini. Pakai ↑ ↓ untuk mengubah
-              urutan — urutan inilah yang menentukan hasil generate, bukan angka shift.
+              urutan. Pilih <span className="font-medium">Tetap Shift 1/2</span> bila pegawai harus selalu
+              di shift itu; yang lain tetap bergilir. Berlaku setelah jadwal di-generate.
             </p>
 
             {/* Tambah user */}
@@ -1822,7 +1830,7 @@ export default function RotationManagementPage() {
                   {editRoster.map((r, idx) => {
                     const previewIdx = (selectedPosition?.rotationPreview?.shift1UserIds || []).indexOf(r.userId);
                     return (
-                    <li key={r.userId} className="flex items-center justify-between bg-gray-50 dark:bg-gray-700 rounded-lg px-3 py-2">
+                    <li key={r.userId} className="flex flex-wrap items-center justify-between gap-2 bg-gray-50 dark:bg-gray-700 rounded-lg px-3 py-2">
                       <span className="text-sm text-gray-700 dark:text-gray-200 flex items-center gap-2 min-w-0">
                         <span className="w-5 h-5 shrink-0 bg-gray-300 dark:bg-gray-600 text-gray-700 dark:text-gray-200 rounded-full text-xs flex items-center justify-center">{idx + 1}</span>
                         <span className="truncate">{getUserName(r.user) || `User ${r.userId}`}</span>
@@ -1830,7 +1838,17 @@ export default function RotationManagementPage() {
                           S{previewIdx >= 0 ? 1 : 2} minggu ini
                         </span>
                       </span>
-                      <div className="flex items-center gap-1">
+                      <div className="flex items-center gap-1 ml-auto">
+                        <select
+                          aria-label={`Shift ${getUserName(r.user)}`}
+                          value={r.fixedShift ?? ''}
+                          onChange={(e) => setFixedShift(r.userId, e.target.value ? Number(e.target.value) : null)}
+                          className={`px-2 py-1 border rounded-lg text-xs bg-white dark:bg-gray-800 text-gray-800 dark:text-gray-100 ${r.fixedShift ? 'border-green-500 font-semibold' : 'border-gray-300 dark:border-gray-600'}`}
+                        >
+                          <option value="">Rotasi otomatis</option>
+                          <option value="1">Tetap Shift 1</option>
+                          <option value="2">Tetap Shift 2</option>
+                        </select>
                         <button onClick={() => moveRoster(idx, -1)} disabled={idx === 0} className="px-1.5 py-1 text-gray-500 disabled:opacity-30">↑</button>
                         <button onClick={() => moveRoster(idx, 1)} disabled={idx === editRoster.length - 1} className="px-1.5 py-1 text-gray-500 disabled:opacity-30">↓</button>
                         <button onClick={() => removeFromRoster(r.userId)} className="px-1.5 py-1 text-red-500 hover:text-red-700">✕</button>
@@ -1839,6 +1857,11 @@ export default function RotationManagementPage() {
                     );
                   })}
                 </ul>
+              )}
+              {emptyFixedShift && (
+                <p className="mt-2 text-xs text-amber-700 dark:text-amber-300">
+                  ⚠️ Semua pegawai dikunci di shift yang sama, jadi Shift {emptyFixedShift} akan kosong.
+                </p>
               )}
             </div>
 
