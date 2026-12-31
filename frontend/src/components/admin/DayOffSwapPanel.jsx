@@ -9,7 +9,9 @@ import { toWitaDateKey } from '../../utils/dateKey';
 
 const fieldClass = 'w-full rounded-md border-gray-300 dark:border-gray-600 dark:bg-gray-700 text-sm disabled:opacity-50';
 const labelClass = 'block text-sm font-medium text-gray-700 dark:text-gray-300 mb-1';
-const EMPTY = { userAId: '', dateA: '', userBId: '', dateB: '' };
+// Pegawai A mengajukan libur di dateB dan melepas liburnya di dateA. Pegawai B
+// semula libur di dateB, lalu masuk menggantikan A dan mendapat libur di dateA.
+const EMPTY = { userAId: '', dateB: '', userBId: '', dateA: '' };
 
 const errorText = (err, fallback) =>
   err?.response?.data?.error?.message || err?.response?.data?.message || fallback;
@@ -24,8 +26,8 @@ const nextMonth = (month) => {
 };
 
 /**
- * "Tukar Libur" — dua pegawai satu posisi bertukar hari libur. Shift dan
- * jobdesk yang menjadi libur otomatis pindah ke yang menggantikan.
+ * "Tukar Libur" — admin mencatat siapa yang mengajukan libur dan siapa yang
+ * menggantikan. Shift dan jobdesk yang libur otomatis pindah ke penggantinya.
  *
  * @param {string}   props.month     - bulan yang sedang tampil, "YYYY-MM"
  * @param {boolean}  props.hasDrafts - ada perubahan sel yang belum disimpan
@@ -75,10 +77,16 @@ const DayOffSwapPanel = ({ month, hasDrafts = false, onSaved }) => {
     return (userId) => map.get(Number(userId)) || [];
   }, [offDays]);
 
-  const personA = people.find((p) => p.id === Number(form.userAId));
-  const partners = personA
-    ? people.filter((p) => p.id !== personA.id && p.positions.some((name) => personA.positions.includes(name)))
+  const requester = people.find((p) => p.id === Number(form.userAId));
+  const partners = requester
+    ? people.filter((p) => p.id !== requester.id && p.positions.some((name) => requester.positions.includes(name)))
     : [];
+  const ownDates = datesOf(form.userAId);
+  // Hanya tanggal yang ada rekan sedang libur: dialah yang bisa menggantikan.
+  const wantedDates = [...new Set(partners.flatMap((p) => datesOf(p.id)))]
+    .filter((d) => !ownDates.includes(d)).sort();
+  const replacementsOn = (date) => partners.filter((p) => datesOf(p.id).includes(date));
+  const returnDates = ownDates.filter((d) => !datesOf(form.userBId).includes(d));
 
   // Pratinjau hanya berlaku untuk isian yang menghasilkannya.
   const update = (patch) => {
@@ -122,30 +130,18 @@ const DayOffSwapPanel = ({ month, hasDrafts = false, onSaved }) => {
     }
   };
 
-  const personField = (id, label, key, dateKey, options, extra = {}) => (
+  const field = (id, label, key, options, { disabled, empty, onPick }) => (
     <div>
       <label htmlFor={id} className={labelClass}>{label}</label>
-      <select id={id} required value={form[key]} disabled={busy || loading || (key === 'userBId' && !form.userAId)}
-        onChange={(e) => update({ [key]: e.target.value, [dateKey]: '', ...extra })} className={fieldClass}>
-        <option value="">{loading ? 'Memuat pegawai...' : '-- Pilih Pegawai --'}</option>
-        {options.map((p) => <option key={p.id} value={p.id}>{p.name} ({p.positions.join(', ')})</option>)}
+      <select id={id} required value={form[key]} disabled={busy || loading || disabled}
+        onChange={(e) => update(onPick(e.target.value))} className={fieldClass}>
+        <option value="">{loading ? 'Memuat...' : (!disabled && !options.length ? empty : '-- Pilih --')}</option>
+        {options.map((o) => <option key={o.value} value={o.value}>{o.label}</option>)}
       </select>
     </div>
   );
-
-  const dateField = (id, userId, key) => {
-    const dates = datesOf(userId);
-    return (
-      <div>
-        <label htmlFor={id} className={labelClass}>Hari Liburnya</label>
-        <select id={id} required value={form[key]} disabled={busy || loading || !userId}
-          onChange={(e) => update({ [key]: e.target.value })} className={fieldClass}>
-          <option value="">{userId && !loading && !dates.length ? 'Tidak ada hari libur mendatang' : '-- Pilih Tanggal --'}</option>
-          {dates.map((d) => <option key={d} value={d}>{formatDay(d)}</option>)}
-        </select>
-      </div>
-    );
-  };
+  const dayOptions = (dates) => dates.map((d) => ({ value: d, label: formatDay(d) }));
+  const personOptions = (list) => list.map((p) => ({ value: p.id, label: `${p.name} (${p.positions.join(', ')})` }));
 
   return (
     <>
@@ -163,14 +159,36 @@ const DayOffSwapPanel = ({ month, hasDrafts = false, onSaved }) => {
       <Modal isOpen={open} onClose={() => { if (!busy) reset(); }} title="Tukar Libur" size="lg">
         <form onSubmit={handlePreview} className="space-y-4">
           <p className="text-sm text-gray-600 dark:text-gray-400">
-            Shift dan jobdesk pegawai yang menjadi libur otomatis pindah ke yang menggantikan.
+            Jobdesk dan shift yang mengajukan libur otomatis pindah ke yang menggantikan.
           </p>
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-            {personField('swap-user-a', 'Pegawai', 'userAId', 'dateA', people, { userBId: '', dateB: '' })}
-            {dateField('swap-date-a', form.userAId, 'dateA')}
-            {personField('swap-user-b', 'Ditukar Dengan', 'userBId', 'dateB', partners)}
-            {dateField('swap-date-b', form.userBId, 'dateB')}
+            {field('swap-requester', 'Yang Mengajukan Libur', 'userAId', personOptions(people), {
+              empty: 'Tidak ada pegawai',
+              onPick: (userAId) => ({ ...EMPTY, userAId }),
+            })}
+            {field('swap-wanted', 'Ingin Libur Tanggal', 'dateB', dayOptions(wantedDates), {
+              disabled: !form.userAId,
+              empty: 'Tidak ada rekan yang libur, pakai Backup',
+              onPick: (dateB) => {
+                const options = replacementsOn(dateB);
+                return { dateB, userBId: options.length === 1 ? String(options[0].id) : '', dateA: '' };
+              },
+            })}
+            {field('swap-replacement', 'Yang Menggantikan', 'userBId', personOptions(replacementsOn(form.dateB)), {
+              disabled: !form.dateB,
+              empty: 'Tidak ada',
+              onPick: (userBId) => ({ userBId, dateA: '' }),
+            })}
+            {field('swap-return', 'Pengganti Libur Tanggal', 'dateA', dayOptions(returnDates), {
+              disabled: !form.userBId,
+              empty: `${requester?.name || 'Pegawai'} tidak punya hari libur untuk ditukar`,
+              onPick: (dateA) => ({ dateA }),
+            })}
           </div>
+          <p className="text-xs text-gray-500 dark:text-gray-400">
+            Tanggal yang muncul adalah hari saat rekan satu posisi sedang libur. Sebagai gantinya, pengganti mendapat
+            salah satu hari libur milik yang mengajukan.
+          </p>
 
           {preview && (
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 border-t border-gray-200 dark:border-gray-700 pt-4 text-sm text-gray-800 dark:text-gray-100">
