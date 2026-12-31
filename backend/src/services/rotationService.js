@@ -1,6 +1,7 @@
 const { AppError } = require('../utils/AppError');
 const prisma = require('../utils/database');
 const { isWeeklyOffDay } = require('../utils/weeklyOffDay');
+const { joinJobdesks } = require('../utils/jobdesk');
 const { loadShiftMapByNumber, parseShiftNumber } = require('../utils/shiftResolver');
 const { loadReplacements, ownerOnDate, inactiveDatesInWeek } = require('../utils/employeeReplacement');
 
@@ -1102,7 +1103,7 @@ class RotationService {
           working.forEach((uid) => {
             const entry = assign.get(uid);
             const jobs = Array.isArray(entry) ? entry : entry?.jobs || [];
-            if (jobs.length) jobdeskByKey.set(`${uid}_${dateISO}`, jobs.join(' + '));
+            if (jobs.length) jobdeskByKey.set(`${uid}_${dateISO}`, joinJobdesks(jobs));
           });
         }
       }
@@ -1518,7 +1519,7 @@ class RotationService {
           for (const uid of working) {
             const entry = assign.get(uid);
             const jobs = Array.isArray(entry) ? entry : entry?.jobs || [];
-            const stationStr = jobs.length ? jobs.join(' + ') : null;
+            const stationStr = joinJobdesks(jobs);
             await prisma.userSchedule.updateMany({
               where: { date: dateObj, userId: uid, isManualOverride: false },
               data: { kitchenStation: stationStr },
@@ -1919,7 +1920,7 @@ class RotationService {
     for (const r of userSchedRows) {
       const iso = toISO(r.date);
       if (!jobdeskMap.has(r.userId)) jobdeskMap.set(r.userId, {});
-      jobdeskMap.get(r.userId)[iso] = r.kitchenStation || null;
+      jobdeskMap.get(r.userId)[iso] = joinJobdesks(r.kitchenStation);
 
       if (!overrideMap.has(r.userId)) overrideMap.set(r.userId, {});
       overrideMap.get(r.userId)[iso] = {
@@ -1927,7 +1928,7 @@ class RotationService {
         shiftNumber: r.shiftId ? (shiftIdToNumber.get(r.shiftId) || null) : null,
         isOffDay: r.isOffDay,
         isManualOverride: r.isManualOverride,
-        kitchenStation: r.kitchenStation,
+        kitchenStation: joinJobdesks(r.kitchenStation),
         temporaryDepartment: r.temporaryDepartment,
       };
     }
@@ -2267,7 +2268,7 @@ class RotationService {
             const covered = full.schedules
               .map((s) => (s.jobdesksByDate && s.jobdesksByDate[iso]) || null)
               .filter(Boolean);
-            return covered.length ? { iso, covered: covered.join(' + ') } : null;
+            return covered.length ? { iso, covered: joinJobdesks(covered) } : null;
           })
         );
         for (const r of fallbackResults) {
@@ -2284,7 +2285,7 @@ class RotationService {
       where: { userId, date: { gte: from, lte: to } },
       select: { date: true, kitchenStation: true, shiftId: true, isOffDay: true, isManualOverride: true, temporaryDepartment: true },
     });
-    const jobdeskByDate = new Map(jobdeskRows.map(r => [toISO(r.date), r.kitchenStation || null]));
+    const jobdeskByDate = new Map(jobdeskRows.map(r => [toISO(r.date), joinJobdesks(r.kitchenStation)]));
     // Map date -> actual shiftId from UserSchedule (reflects swap overrides)
     const userSchedShiftByDate = new Map(jobdeskRows.map(r => [toISO(r.date), { shiftId: r.shiftId, isOffDay: r.isOffDay, isManualOverride: r.isManualOverride, temporaryDepartment: r.temporaryDepartment || null }]));
 

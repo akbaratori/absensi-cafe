@@ -219,6 +219,22 @@ describe('Tanya AI: jobdesk', () => {
     expect(same.res.body.data.sources).toEqual([]);
   });
 
+  it('daftar berisi nama gabungan dan satuannya: tidak ada peringatan palsu atau nama berulang', async () => {
+    prisma.position.findMany.mockResolvedValue([{
+      name: 'Dapur',
+      jobdesks: ['Main Cook / Support Cook', 'Support + Helper', 'Checker + Plating', 'Runner + Helper', 'Main Cook', 'Support', 'Plating', 'Checker', 'Runner', 'Helper'].map((name) => ({ name })),
+    }]);
+    prisma.userSchedule.findMany.mockResolvedValue([
+      working('Support + Helper + Support'),
+      row(1, D1, 1, false, { kitchenStation: 'Runner + Helper + Runner + Helper' }),
+    ]);
+    const { res } = await makeProposal([{ employeeName: 'Siti', start: D1, jobdesk: ['Main Cook', 'Main Cook / Support Cook', 'Support + Helper'] }]);
+    const [proposal] = res.body.data.sources;
+    expect(proposal.changes[0].sebelumLabel).toMatch(/· Support \+ Helper$/);
+    expect(proposal.changes[0].sesudah.kitchenStation).toBe('Main Cook / Support Cook + Support + Helper');
+    expect(proposal.warnings).toEqual([expect.stringMatching(/belum ada yang memegang Checker, Plating\.$/)]);
+  });
+
   it('nama jobdesk salah, libur + jobdesk, dan hari tanpa jadwal dikembalikan ke model', async () => {
     prisma.userSchedule.findMany.mockResolvedValue([row(2, D1, null, true)]);
     for (const [item, pattern] of [

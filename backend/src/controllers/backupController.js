@@ -2,6 +2,7 @@ const prisma = require('../utils/database');
 const { successResponse } = require('../utils/response');
 const { AppError } = require('../utils/AppError');
 const monthlyBackupService = require('../services/monthlyBackupService');
+const { splitJobdesk, jobdeskKey } = require('../utils/jobdesk');
 
 // Deteksi error Prisma akibat kolom shift_number belum dimigrasikan.
 // P2022 = "The column does not exist in the current database."
@@ -390,11 +391,7 @@ class BackupController {
           select: { kitchenStation: true },
         });
         for (const r of dayRows) {
-          // kitchenStation bisa gabungan "A + B" → pecah per jobdesk
-          String(r.kitchenStation).split('+').forEach((s) => {
-            const t = s.trim();
-            if (t) covered.add(t);
-          });
+          splitJobdesk(r.kitchenStation).forEach((name) => covered.add(jobdeskKey(name)));
         }
       }
 
@@ -404,7 +401,8 @@ class BackupController {
         orderBy: { orderIndex: 'asc' },
         select: { name: true, isHeavy: true },
       });
-      const uncovered = allJd.filter((j) => !covered.has(j.name));
+      // Nama gabungan baru dianggap ter-cover bila SEMUA bagiannya sudah dipegang.
+      const uncovered = allJd.filter((j) => !splitJobdesk(j.name).every((name) => covered.has(jobdeskKey(name))));
       if (uncovered.length) {
         const heavy = uncovered.find((j) => j.isHeavy);
         return (heavy || uncovered[0]).name;

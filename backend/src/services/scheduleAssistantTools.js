@@ -1,5 +1,6 @@
 const crypto = require('crypto');
 const prisma = require('../utils/database');
+const { splitJobdesk, jobdeskKey, joinJobdesks } = require('../utils/jobdesk');
 const { ToolInputError, normalize, resolveEmployee } = require('./aiToolHelpers');
 
 /**
@@ -82,9 +83,6 @@ async function loadCurrentSchedules(userIds, dates) {
   return map;
 }
 
-/** Jobdesk gabungan disimpan sebagai "A + B" di kolom kitchenStation. */
-const splitJobdesk = (station) => String(station || '').split(' + ').map((s) => s.trim()).filter(Boolean);
-
 /** Nama jobdesk dari model dicocokkan ke daftar resmi; hasilnya nilai kitchenStation. */
 function resolveJobdesk(value, positions, label) {
   if (!Array.isArray(value)) throw new ToolInputError(`${label}: jobdesk harus berupa daftar nama.`);
@@ -96,7 +94,7 @@ function resolveJobdesk(value, positions, label) {
     }
     return found;
   });
-  return [...new Set(names)].join(' + ') || null;
+  return joinJobdesks(names);
 }
 
 /**
@@ -111,19 +109,33 @@ async function checkJobdeskCoverage(cells, positions) {
     const key = `${c.employee.id}|${c.date}`;
     slots.set(key, { ...slots.get(key), ...c.target });
   }
-  const touched = new Set(cells.flatMap((c) => [
-    ...splitJobdesk(c.target.kitchenStation), ...splitJobdesk(c.before),
-  ]));
-  const relevant = positions.filter((p) => p.jobdesks.some((j) => touched.has(j)));
+  // Dibandingkan per jobdesk satuan: daftar posisi bisa berisi nama gabungan.
+  const keysOf = (station) => splitJobdesk(joinJobdesks(station)).map(jobdeskKey);
+  const touched = new Set(cells.flatMap((c) => [...keysOf(c.target.kitchenStation), ...keysOf(c.before)]));
+  const relevant = positions
+    .map((p) => {
+      const groups = p.jobdesks.filter((j) => splitJobdesk(j).length > 1).map(keysOf);
+      return {
+        name: p.name,
+        jobs: splitJobdesk(joinJobdesks(p.jobdesks)).map((label) => ({
+          label,
+          key: jobdeskKey(label),
+          // Mis. Helper di "Support + Helper" dan "Runner + Helper": memang dipegang bersama.
+          shared: groups.filter((g) => g.includes(jobdeskKey(label))).length > 1,
+        })),
+      };
+    })
+    .filter((p) => p.jobs.some((j) => touched.has(j.key)));
 
   const warnings = [];
   for (const date of dates) {
     const held = [...slots]
       .filter(([key, slot]) => key.endsWith(`|${date}`) && !slot.isOffDay)
-      .flatMap(([, slot]) => splitJobdesk(slot.kitchenStation));
+      .flatMap(([, slot]) => keysOf(slot.kitchenStation));
     for (const p of relevant) {
-      const empty = p.jobdesks.filter((j) => !held.includes(j));
-      const double = p.jobdesks.filter((j) => held.filter((h) => h === j).length > 1);
+      const labels = (test) => p.jobs.filter(test).map((j) => j.label);
+      const empty = labels((j) => !held.includes(j.key));
+      const double = labels((j) => !j.shared && held.filter((h) => h === j.key).length > 1);
       if (empty.length) warnings.push(`${dayName(date)} ${date}, ${p.name}: belum ada yang memegang ${empty.join(', ')}.`);
       if (double.length) warnings.push(`${dayName(date)} ${date}, ${p.name}: ${double.join(', ')} dipegang lebih dari satu orang.`);
     }
@@ -133,7 +145,7 @@ async function checkJobdeskCoverage(cells, positions) {
 
 const sameSlot = (current, target) => {
   if (!current) return false;
-  if (target.kitchenStation !== undefined && (current.kitchenStation || null) !== target.kitchenStation) return false;
+  if (target.kitchenStation !== undefined && joinJobdesks(current.kitchenStation) !== target.kitchenStation) return false;
   if (target.isOffDay) return Boolean(current.isOffDay);
   return !current.isOffDay && current.shiftId === target.shiftId;
 };
@@ -228,7 +240,7 @@ async function lihatJadwal(args, { today, shiftsById }) {
       nama: r.user.fullName,
       departemen: r.temporaryDepartment || r.user.department,
       jadwal: describeSlot(r, shiftsById),
-      jobdesk: (!r.isOffDay && r.kitchenStation) || null,
+      jobdesk: r.isOffDay ? null : joinJobdesks(r.kitchenStation),
       shiftId: r.isOffDay ? null : r.shiftId,
     }));
   const jobdeskCounts = {};
@@ -331,7 +343,7 @@ async function usulkanPerubahanJadwal(args, { today, shiftsById, positions = [] 
     throw new ToolInputError(`Jobdesk hanya bisa diberikan pada hari kerja yang sudah dijadwalkan. ${skipped.slice(0, 10).map((s) => `${s.nama} ${s.tanggal}: ${s.alasan}`).join('; ')}.`);
   }
 
-  const withJobdesk = (label, station) => `${label} · ${station || 'tanpa jobdesk'}`;
+  const withJobdesk = (label, station) => `${label} · ${joinJobdesks(station) || 'tanpa jobdesk'}`;
   const changes = [];
   const unchanged = [];
   for (const c of usable.sort((a, b) => a.date.localeCompare(b.date) || a.employee.fullName.localeCompare(b.employee.fullName))) {
