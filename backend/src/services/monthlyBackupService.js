@@ -79,7 +79,7 @@ async function planMonth(positionId, month, rawUserIds, today = todayWita()) {
       select: { id: true, date: true, absentUserId: true, backupUserId: true },
     }),
   ]);
-  if (weekly.length === 0) throw invalid(`Jadwal ${position.name} bulan ini belum dibuat. Klik Generate Jadwal dulu`);
+  if (weekly.length === 0) throw invalid(`Jadwal ${position.name} bulan ini belum dibuat. Tutup jendela ini dan klik Generate Jadwal dulu`);
 
   const memberIds = [...new Set(weekly.map((w) => w.userId))];
   if (userIds.some((id) => memberIds.includes(id))) {

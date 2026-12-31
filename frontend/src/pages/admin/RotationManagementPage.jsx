@@ -1913,8 +1913,9 @@ export default function RotationManagementPage() {
         <MonthlyBackupModal
           position={selectedPosition}
           month={month}
+          onMonthChange={setMonth}
           candidates={users
-            .filter((u) => u.role !== 'ADMIN' && u.isActive !== false && !roster.some((r) => r.userId === u.id))
+            .filter((u) => u.role !== 'ADMIN' && u.isActive !== false && !(monthRosterSnapshot?.length ? monthRosterSnapshot : roster).some((r) => r.userId === u.id))
             .map((u) => ({ id: u.id, name: getUserName(u) }))}
           onClose={() => setMonthlyBackupModal(false)}
           onSaved={(saved) => setUnderstaffed((prev) => prev && prev.filter(

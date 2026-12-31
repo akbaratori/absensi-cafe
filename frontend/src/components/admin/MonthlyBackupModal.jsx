@@ -7,14 +7,24 @@ const errorText = (err) => err.response?.data?.error?.message || err.response?.d
 const slotKey = (s) => `${s.absentUserId}|${s.date}`;
 const formatDay = (iso) => new Date(`${iso}T00:00:00Z`)
   .toLocaleDateString('id-ID', { weekday: 'short', day: 'numeric', month: 'short', timeZone: 'UTC' });
+const formatMonth = (ym) => new Date(`${ym}-01T00:00:00Z`)
+  .toLocaleDateString('id-ID', { month: 'long', year: 'numeric', timeZone: 'UTC' });
+
+/** Bulan berjalan + 5 bulan ke depan ('YYYY-MM'); bulan yang sudah lewat tidak bisa diisi. */
+const upcomingMonths = () => {
+  const now = new Date();
+  return Array.from({ length: 6 }, (_, i) =>
+    new Date(Date.UTC(now.getFullYear(), now.getMonth() + i, 1)).toISOString().slice(0, 7));
+};
 
 /**
  * Backup satu bulan: admin memilih nama pegawai, sistem mengisi semua hari
  * anggota posisi libur. Belum ada yang tersimpan sampai tombol Simpan ditekan.
  *
  * @param {Array<{id:number, name:string}>} candidates pegawai di luar roster posisi ini
+ * @param {(month:string) => void} onMonthChange mengganti bulan halaman, supaya Generate Jadwal ikut bulan yang sama
  */
-export default function MonthlyBackupModal({ position, month, candidates, onClose, onSaved }) {
+export default function MonthlyBackupModal({ position, month, onMonthChange, candidates, onClose, onSaved }) {
   const [selected, setSelected] = useState([]);
   const [plan, setPlan] = useState(null);
   const [error, setError] = useState(null);
@@ -86,19 +96,33 @@ export default function MonthlyBackupModal({ position, month, candidates, onClos
     }
   };
 
-  const monthLabel = new Date(`${month}-01T00:00:00Z`).toLocaleDateString('id-ID', { month: 'long', year: 'numeric', timeZone: 'UTC' });
+  const months = [...new Set([month, ...upcomingMonths()])].sort();
+  const changeMonth = (next) => {
+    // Rencana bulan lama tidak boleh tersimpan ke bulan baru.
+    setPlan(null);
+    setError(null);
+    onMonthChange(next);
+  };
 
   return (
     <div className="fixed inset-0 bg-black/60 flex items-center justify-center z-50 p-4">
       <div role="dialog" aria-modal="true" aria-label={`Backup ${position.name}`}
         className="bg-white dark:bg-gray-800 rounded-2xl shadow-xl p-6 w-full max-w-lg max-h-[85vh] overflow-y-auto">
         <div className="flex items-center justify-between mb-2">
-          <h2 className="text-lg font-semibold text-gray-800 dark:text-gray-100">Backup {position.name} — {monthLabel}</h2>
+          <h2 className="text-lg font-semibold text-gray-800 dark:text-gray-100">Backup {position.name} — {formatMonth(month)}</h2>
           <button onClick={onClose} aria-label="Tutup" className="text-gray-400 hover:text-gray-600 text-xl">✕</button>
         </div>
         <p className="text-xs text-gray-500 dark:text-gray-400 mb-4">
           Pilih siapa yang menjadi backup. Hari libur anggota {position.name} terisi otomatis dan dibagi rata bila lebih dari satu orang.
         </p>
+
+        <label className="block mb-4 text-sm font-medium text-gray-600 dark:text-gray-300">
+          Bulan
+          <select value={month} onChange={(e) => changeMonth(e.target.value)} disabled={saving}
+            className="mt-1 block w-full px-3 py-2 border border-gray-300 dark:border-gray-600 rounded-lg text-sm font-normal bg-white dark:bg-gray-700 text-gray-800 dark:text-gray-100">
+            {months.map((m) => <option key={m} value={m}>{formatMonth(m)}</option>)}
+          </select>
+        </label>
 
         <fieldset className="mb-4">
           <legend className="text-sm font-medium text-gray-600 dark:text-gray-300 mb-2">Pegawai backup</legend>
@@ -128,11 +152,11 @@ export default function MonthlyBackupModal({ position, month, candidates, onClos
             </div>
             {plan.missingWeeks.length > 0 && (
               <p className="mb-2 text-xs text-amber-700 dark:text-amber-300">
-                ⚠️ Jadwal minggu {plan.missingWeeks.map(formatDay).join(', ')} belum di-generate, jadi belum ikut terisi.
+                ⚠️ Jadwal minggu {plan.missingWeeks.map(formatDay).join(', ')} belum dibuat, jadi belum ikut terisi. Tutup jendela ini dan klik Generate Jadwal untuk {formatMonth(month)} dulu.
               </p>
             )}
             {slots.length === 0 ? (
-              <p className="text-sm text-gray-500 dark:text-gray-400">Tidak ada anggota {position.name} yang libur di sisa bulan ini.</p>
+              <p className="text-sm text-gray-500 dark:text-gray-400">Tidak ada anggota {position.name} yang libur di {formatMonth(month)} pada jadwal yang sudah dibuat.</p>
             ) : (
               <ul className="space-y-1.5">
                 {slots.map((s) => (
