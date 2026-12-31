@@ -11,11 +11,12 @@ import JobdeskEmployeeSummaryPanel from '../../components/admin/JobdeskEmployeeS
 import EmployeeShiftEditor from '../../components/admin/EmployeeShiftEditor';
 import PartTimeScheduleTable from '../../components/admin/PartTimeScheduleTable';
 import ReplaceEmployeePanel from '../../components/admin/ReplaceEmployeePanel';
+import DayOffSwapPanel from '../../components/admin/DayOffSwapPanel';
 import Modal from '../../components/shared/Modal';
 import Button from '../../components/shared/Button';
 import { showSuccess, showError } from '../../hooks/useToast';
 import { stationLetterLabel, stationLetterOf } from '../../utils/kitchenStations';
-import { getShiftNumbers, getUsersOnDayWithOffDay, getOffRowsOnDay, getBackupJobdesk } from '../../utils/teamSchedule';
+import { getShiftNumbers, getUsersOnDayWithOffDay, getOffRowsOnDay, getBackupsOnDay, getBackupJobdesk } from '../../utils/teamSchedule';
 
 function LoadingSpinner() {
   return (
@@ -742,7 +743,7 @@ export default function FullSchedulePage() {
                     <td className={`px-3 py-2 font-medium whitespace-nowrap text-sm ${shiftNum === 1 ? 'bg-blue-50 dark:bg-blue-900/20 text-blue-700 dark:text-blue-300' : shiftNum === 2 ? 'bg-green-50 dark:bg-green-900/20 text-green-700 dark:text-green-300' : 'bg-amber-50 dark:bg-amber-900/20 text-amber-700 dark:text-amber-300'}`}>Shift {shiftNum}{shiftNum === 3 && <span className="block text-[10px] font-normal">Part time</span>}</td>
                     {dLabels.map(dl => {
                       const backupsOnDay = backupsByDate.get(dl.date) || [];
-                      const { working, offDay, deployedElsewhere, movedToOtherShift, absent } = getUsersOnDayWithOffDay(schedule, dl.date, shiftNum, offDaySet, backupsOnDay, position.id);
+                      const { working, offDay, movedToOtherShift, absent } = getUsersOnDayWithOffDay(schedule, dl.date, shiftNum, offDaySet, backupsOnDay, position.id);
                       return (
                         <td key={dl.date} className={`px-3 py-2 align-top ${dl.isToday ? 'bg-blue-50/50 dark:bg-blue-900/10' : ''}`}>
                           {working.length > 0 && <ul className="space-y-0.5 mb-1">{working.map((u,i) => {
@@ -774,7 +775,6 @@ export default function FullSchedulePage() {
                               <span className="inline-block px-1 py-px rounded bg-blue-100 dark:bg-blue-900/40 text-blue-700 dark:text-blue-300 font-medium">Shift {u.targetShift}</span>
                             </li>
                           ))}</ul>}
-                          {deployedElsewhere.length > 0 && <ul className="space-y-0.5 mb-1">{deployedElsewhere.map((u,i) => <li key={i} className="whitespace-nowrap text-purple-500 dark:text-purple-400 text-xs">&#128256; <span className="line-through">{u.name}</span> &rarr; {u.targetPositionName}</li>)}</ul>}
                           {absent.length > 0 && <ul className="space-y-0.5 mb-1">{absent.map((u,i) => (
                             <li key={i} className="whitespace-nowrap text-xs">
                               <span className="text-red-500 dark:text-red-400 line-through">{u.name}</span>
@@ -794,7 +794,7 @@ export default function FullSchedulePage() {
                             </li>
                             );
                           })}</ul>}
-                          {working.length === 0 && offDay.length === 0 && deployedElsewhere.length === 0 && movedToOtherShift.length === 0 && absent.length === 0 && (
+                          {working.length === 0 && offDay.length === 0 && movedToOtherShift.length === 0 && absent.length === 0 && (
                             <button
                               type="button"
                               onClick={() => openAddCellModal(dl.date, position, shiftNum)}
@@ -822,7 +822,7 @@ export default function FullSchedulePage() {
                   <tr className="border-t border-orange-100 dark:border-orange-900/30 bg-orange-50/30 dark:bg-orange-900/10">
                     <td className="px-3 py-2 font-medium text-orange-600 dark:text-orange-400 whitespace-nowrap text-xs">&#127958; Libur</td>
                     {dLabels.map(dl => {
-                      const offScheds = getOffRowsOnDay(schedule, dl.date, offDaySet, backupsByDate.get(dl.date) || [], position.id);
+                      const offScheds = getOffRowsOnDay(schedule, dl.date, offDaySet, backupsByDate.get(dl.date) || []);
                       return (
                         <td key={dl.date} className={`px-3 py-2 text-xs ${dl.isToday ? 'bg-blue-50/30 dark:bg-blue-900/5' : ''}`}>
                           {offScheds.length > 0 ? (
@@ -844,11 +844,11 @@ export default function FullSchedulePage() {
                     })}
                   </tr>
                 )}
-                {wDates.some(dateISO => (backupsByDate.get(dateISO) || []).some(b => b.absentPositionId === position.id || b.backupPositionId === position.id)) && (
+                {wDates.some(dateISO => getBackupsOnDay(schedule, dateISO, backupsByDate.get(dateISO), position.id).length > 0) && (
                   <tr className="border-t border-purple-100 dark:border-purple-900/30 bg-purple-50/30 dark:bg-purple-900/10">
                     <td className="px-3 py-2 font-medium text-purple-600 dark:text-purple-400 whitespace-nowrap text-xs">&#128256; Backup</td>
                     {dLabels.map(dl => {
-                      const dayBackups = (backupsByDate.get(dl.date) || []).filter(b => b.absentPositionId === position.id || b.backupPositionId === position.id);
+                      const dayBackups = getBackupsOnDay(schedule, dl.date, backupsByDate.get(dl.date), position.id);
                       return (
                         <td key={dl.date} className={`px-3 py-2 text-xs align-top ${dl.isToday ? 'bg-blue-50/30 dark:bg-blue-900/5' : ''}`}>
                           {dayBackups.length > 0 ? (
@@ -857,7 +857,8 @@ export default function FullSchedulePage() {
                                 <span className="text-orange-500 dark:text-orange-400 line-through">{b.absentUser?.fullName || `#${b.absentUserId}`}</span>
                                 <span className="text-gray-400 mx-1">&rarr;</span>
                                 <span className="text-green-700 dark:text-green-400 font-medium">{b.backupUser?.fullName || `#${b.backupUserId}`}</span>
-                                {(() => {
+                                {b.outgoing && <span className="ml-1 inline-block px-1 py-px rounded bg-purple-100 dark:bg-purple-900/40 text-purple-700 dark:text-purple-300 text-[10px] font-medium align-middle">di {b.absentPosition?.name || 'posisi lain'}</span>}
+                                {!b.outgoing && (() => {
                                   const jd = getBackupJobdesk(schedule, b, dl.date);
                                   return jd ? <span className="ml-1 inline-block px-1 py-px rounded bg-amber-100 dark:bg-amber-900/40 text-amber-700 dark:text-amber-300 text-[10px] font-medium align-middle">{jd}</span> : null;
                                 })()}
@@ -939,6 +940,9 @@ export default function FullSchedulePage() {
           const names = [...working.map(fmtWork), ...movedToOtherShift.map(fmtMove), ...absent.map(fmtAbsent)];
           out.push(`• Shift ${n}: ${names.length ? names.join(', ') : '—'}`);
         });
+        const covers = getBackupsOnDay(schedule, dateISO, backups, position.id).map((b) =>
+          `${b.backupUser?.fullName || `#${b.backupUserId}`} menggantikan ${b.absentUser?.fullName || `#${b.absentUserId}`}${b.outgoing ? ` di ${b.absentPosition?.name || 'posisi lain'}` : ''} (Shift ${b.shiftNumber})`);
+        if (covers.length) out.push(`• Backup: ${covers.join(', ')}`);
       });
       // Info libur minggu ini (gabungan semua hari)
       const offNames = new Map(); // name -> [tgl]
@@ -1092,6 +1096,14 @@ export default function FullSchedulePage() {
             setPartTimeReload(n => n + 1);
             if (viewMode === 'week') fetchWeek(); else fetchMonth();
             fetchOffDays(activeMonth);
+          }}
+        />
+        <DayOffSwapPanel
+          month={activeMonth}
+          hasDrafts={drafts.size > 0}
+          onSaved={() => {
+            refreshAfterCommit();
+            setRecapReload(n => n + 1);
           }}
         />
         <ReplaceEmployeePanel

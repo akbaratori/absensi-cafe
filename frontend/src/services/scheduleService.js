@@ -135,6 +135,22 @@ export const adjustJobdeskFairness = async (data) => {
 
 
 /**
+ * Pratinjau tukar libur dua pegawai (tidak mengubah data). userA libur di dateA,
+ * userB libur di dateB.
+ * @param {{userAId:number, dateA:string, userBId:number, dateB:string}} data
+ */
+export const previewDayOffSwap = async (data) => {
+    const response = await api.post('/schedules/day-off-swap/preview', data);
+    return response.data;
+};
+
+/** Terapkan tukar libur. Parameter sama dengan pratinjaunya. */
+export const swapDayOff = async (data) => {
+    const response = await api.post('/schedules/day-off-swap', data);
+    return response.data;
+};
+
+/**
  * Pratinjau penggantian pegawai (tidak mengubah data).
  * @param {{oldUserId:number, newUserId:number, startDate:string, endDate:string|null,
  *   permanent:boolean, deactivateOld:boolean}} data

@@ -101,6 +101,26 @@ test('backup dari Dapur hanya off di hari itu, jadwal mingguannya tidak dihapus'
   expect(prisma.userSchedule.upsert.mock.calls[0][0].where.userId_date).toEqual({ userId: WULAN, date: d('2027-01-05') });
 });
 
+test('pegawai dapur ditandai libur di dapur hanya bila membackup posisi lain', async () => {
+  prisma.user.findUnique.mockImplementation(async ({ where }) => ({ id: where.id, fullName: 'X', department: 'KITCHEN', isActive: true }));
+  prisma.backupAssignment.findUnique.mockResolvedValue(null);
+  prisma.backupAssignment.create.mockImplementation(async ({ data }) => data);
+  prisma.positionRoster.findMany.mockResolvedValue([]);
+  prisma.positionJobdesk.findMany.mockResolvedValue([]);
+  prisma.userSchedule.findMany.mockResolvedValue([]);
+  const save = () => backupController._saveBackup({
+    date: '2027-01-10', absentUserId: BASO, backupUserId: WULAN, absentPositionId: 1, shiftNumber: 2,
+  });
+
+  prisma.weeklySchedule.findUnique.mockResolvedValue({ shiftNumber: 1 }); // posisinya sendiri
+  await save();
+  expect(prisma.userSchedule.upsert).not.toHaveBeenCalled();
+
+  prisma.weeklySchedule.findUnique.mockResolvedValue(null);
+  await save();
+  expect(prisma.userSchedule.upsert.mock.calls[0][0].update).toEqual({ isOffDay: true, isManualOverride: true });
+});
+
 test('backup harian menyimpan shift yang dikirim, atau shift pegawai yang absen minggu itu', async () => {
   prisma.user.findUnique.mockImplementation(async ({ where }) => ({ id: where.id, fullName: 'X', department: 'BAR', isActive: true }));
   prisma.backupAssignment.findUnique.mockResolvedValue(null);

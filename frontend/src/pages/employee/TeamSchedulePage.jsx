@@ -4,7 +4,7 @@ import { useAuth } from '../../contexts/AuthContext';
 import rotationService from '../../services/rotationService';
 import { LoadingSpinner } from '../../components/shared/Loading';
 import { toWitaDateKey } from '../../utils/dateKey';
-import { getUsersOnDayWithOffDay, getOffRowsOnDay, getBackupJobdesk, getShiftNumbers } from '../../utils/teamSchedule';
+import { getUsersOnDayWithOffDay, getOffRowsOnDay, getBackupsOnDay, getBackupJobdesk, getShiftNumbers } from '../../utils/teamSchedule';
 
 const addDays = (dateISO, days) => {
     const d = new Date(`${dateISO}T00:00:00Z`);
@@ -24,10 +24,9 @@ const buildDay = ({ position, schedule }, dateISO, offDaySet, backups) => {
     }));
     return {
         shifts,
-        off: getOffRowsOnDay(schedule, dateISO, offDaySet, dayBackups, position.id).map((s) => ({ userId: s.userId, name: s.user.fullName })),
-        backups: dayBackups
-            .filter((b) => b.absentPositionId === position.id)
-            .map((b) => ({ ...b, jobdesk: getBackupJobdesk(schedule, b, dateISO) })),
+        off: getOffRowsOnDay(schedule, dateISO, offDaySet, dayBackups).map((s) => ({ userId: s.userId, name: s.user.fullName })),
+        backups: getBackupsOnDay(schedule, dateISO, dayBackups, position.id)
+            .map((b) => ({ ...b, jobdesk: b.outgoing ? null : getBackupJobdesk(schedule, b, dateISO) })),
     };
 };
 
@@ -49,7 +48,6 @@ const Empty = () => <span className="text-gray-400 dark:text-gray-500">—</span
 const ShiftPeople = ({ shift, dateISO, myId, shiftById }) => {
     const moved = [
         ...shift.movedToOtherShift.map((u) => ({ ...u, to: `Shift ${u.targetShift}` })),
-        ...shift.deployedElsewhere.map((u) => ({ ...u, to: u.targetPositionName })),
         ...shift.absent.map((u) => ({ ...u, to: u.backupName })),
     ];
     if (!shift.working.length && !moved.length) return <Empty />;
@@ -88,6 +86,11 @@ const BackupPeople = ({ backups, myId }) => (backups.length === 0 ? <Empty /> : 
         {backups.map((b) => (
             <li key={b.id} className="flex flex-wrap items-center gap-x-1.5 gap-y-0.5">
                 <Name isMe={b.backupUserId === myId}>{b.backupUser?.fullName || `#${b.backupUserId}`}</Name>
+                {b.outgoing && (
+                    <span className="px-1.5 py-0.5 rounded bg-purple-100 dark:bg-purple-900/40 text-purple-800 dark:text-purple-300 text-xs">
+                        Backup di {b.absentPosition?.name || 'posisi lain'}
+                    </span>
+                )}
                 <span className="text-xs text-gray-500 dark:text-gray-400">
                     menggantikan {b.absentUser?.fullName || `#${b.absentUserId}`} · Shift {b.shiftNumber}
                 </span>

@@ -229,8 +229,10 @@ class BackupController {
       });
     }
 
-    // Jika backup user dari KITCHEN → hapus dari jadwal dapur hari itu
-    if (backupUser.department === 'KITCHEN') {
+    // Jika backup user dari KITCHEN → hapus dari jadwal dapur hari itu. Kecuali
+    // yang dibackup memang posisinya sendiri: dia tetap bekerja di dapur.
+    if (backupUser.department === 'KITCHEN'
+      && !(await this._weeklyShiftOf(parseInt(backupUserId), parseInt(absentPositionId), dateObj))) {
       await this._removeFromKitchenSchedule(parseInt(backupUserId), dateObj);
     }
 

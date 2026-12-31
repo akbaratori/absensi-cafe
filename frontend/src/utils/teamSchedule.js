@@ -13,11 +13,14 @@ export function getShiftNumbers(schedule) {
 }
 
 export function getUsersOnDayWithOffDay(schedule, dateISO, shiftNum, offDaySet, backupsOnDay = [], currentPositionId = null) {
-  if (!schedule || !schedule.schedules?.length) return { working: [], offDay: [], deployedElsewhere: [], movedToOtherShift: [], absent: [] };
+  if (!schedule || !schedule.schedules?.length) return { working: [], offDay: [], movedToOtherShift: [], absent: [] };
   
   const all = [];
   for (const s of schedule.schedules) {
     if (s.isBackupOnly) continue;
+    const duty = backupsOnDay.find((b) => b.backupUserId === s.userId);
+    // Bertugas backup di posisi lain: tampil di baris Backup, bukan jadwal normal.
+    if (duty && duty.absentPositionId !== currentPositionId) continue;
     // Minggu pergantian pegawai: baris ini bukan miliknya pada tanggal ini.
     if (s.inactiveDates?.includes(dateISO)) continue;
 
@@ -28,7 +31,8 @@ export function getUsersOnDayWithOffDay(schedule, dateISO, shiftNum, offDaySet, 
     // atau jika user memiliki swap APPROVED (tukar shift/libur),
     // paksa bukan libur jika userSched.isOffDay = false / ada swap aktif yang bekerja.
     const forcedWork = Boolean((userSched?.isManualOverride && !userSched?.isOffDay) || (hasSwap && (!userSched || !userSched.isOffDay)));
-    const isOff = !forcedWork && (offDaySet.has(`${s.userId}_${dateISO}`) || Boolean(userSched?.isOffDay));
+    // Backup di posisinya sendiri tetap bekerja walau barisnya sempat ditandai libur.
+    const isOff = !duty && !forcedWork && (offDaySet.has(`${s.userId}_${dateISO}`) || Boolean(userSched?.isOffDay));
 
     // Effective shift for this day (prioritize manual override from userSchedule, then swap target shift)
     let effectiveShift = s.shiftNumber;
@@ -64,7 +68,6 @@ export function getUsersOnDayWithOffDay(schedule, dateISO, shiftNum, offDaySet, 
     }
   }
 
-  const deployedMap = new Map();
   // Peta user yang dipindah ke SHIFT LAIN di posisi yang sama
   // (backup yang absentPositionId-nya = posisi ini). shiftNumber pada backup
   // menunjukkan shift TUJUAN. Jika baris ini shift 1 dan backup.shiftNumber = 2,
@@ -73,12 +76,8 @@ export function getUsersOnDayWithOffDay(schedule, dateISO, shiftNum, offDaySet, 
   const movedShiftMap = new Map();
   backupsOnDay.forEach(b => {
     if (!b.backupUserId) return;
-    if (b.absentPositionId !== currentPositionId) {
-      deployedMap.set(b.backupUserId, b.absentPosition?.name || `Posisi #${b.absentPositionId}`);
-    } else {
-      const targetShift = b.shiftNumber || null;
-      if (targetShift && targetShift !== shiftNum) movedShiftMap.set(b.backupUserId, targetShift);
-    }
+    const targetShift = b.shiftNumber || null;
+    if (targetShift && targetShift !== shiftNum) movedShiftMap.set(b.backupUserId, targetShift);
   });
   // Karyawan yang absen hari ini dan digantikan oleh backup
   // (absentPositionId = posisi ini → posisi asal karyawan tersebut).
@@ -87,30 +86,39 @@ export function getUsersOnDayWithOffDay(schedule, dateISO, shiftNum, offDaySet, 
     if (b.absentUserId && b.absentPositionId === currentPositionId)
       absentMap.set(b.absentUserId, b.backupUser?.fullName || (b.backupUserId ? `#${b.backupUserId}` : null));
   });
-  // Staff dapur yang jadi backup ditandai off di posisi asalnya, padahal ia
-  // bekerja di posisi lain: tampilkan sebagai "dipindah", bukan libur.
-  const offDay            = all.filter(u => u._isOff && !deployedMap.has(u.userId));
-  const deployedElsewhere = all
-    .filter(u => deployedMap.has(u.userId))
-    .map(u => ({ ...u, targetPositionName: deployedMap.get(u.userId) }));
+  const offDay            = all.filter(u => u._isOff);
   const movedToOtherShift = all
     .filter(u => !u._isOff && movedShiftMap.has(u.userId))
     .map(u => ({ ...u, targetShift: movedShiftMap.get(u.userId) }));
   const absent            = all
     .filter(u => !u._isOff && absentMap.has(u.userId))
     .map(u => ({ ...u, backupName: absentMap.get(u.userId) }));
-  const working           = all.filter(u => !u._isOff && !deployedMap.has(u.userId) && !movedShiftMap.has(u.userId) && !absentMap.has(u.userId));
-  return { working, offDay, deployedElsewhere, movedToOtherShift, absent };
+  const working           = all.filter(u => !u._isOff && !movedShiftMap.has(u.userId) && !absentMap.has(u.userId));
+  return { working, offDay, movedToOtherShift, absent };
+}
+
+/**
+ * Isi baris "Backup" satu posisi pada satu tanggal: backup yang masuk ke posisi
+ * ini, dan anggota posisi ini yang hari itu bertugas backup di posisi lain
+ * (`outgoing`).
+ */
+export function getBackupsOnDay(schedule, dateISO, backupsOnDay = [], currentPositionId = null) {
+  const members = new Set((schedule?.schedules || [])
+    .filter((s) => !s.isBackupOnly && !s.inactiveDates?.includes(dateISO))
+    .map((s) => s.userId));
+  return backupsOnDay
+    .map((b) => ({ ...b, outgoing: b.absentPositionId !== currentPositionId }))
+    .filter((b) => !b.outgoing || members.has(b.backupUserId));
 }
 
 /**
  * Baris jadwal yang LIBUR pada satu tanggal, tanpa memandang shift-nya.
- * Yang bertugas backup di posisi lain hari itu tidak dihitung libur.
+ * Yang bertugas backup hari itu tidak dihitung libur.
  */
-export function getOffRowsOnDay(schedule, dateISO, offDaySet, backupsOnDay = [], currentPositionId = null) {
+export function getOffRowsOnDay(schedule, dateISO, offDaySet, backupsOnDay = []) {
   return (schedule?.schedules || []).filter((s) => {
     if (s.isBackupOnly || s.inactiveDates?.includes(dateISO)) return false;
-    if (backupsOnDay.some((b) => b.backupUserId === s.userId && b.absentPositionId !== currentPositionId)) return false;
+    if (backupsOnDay.some((b) => b.backupUserId === s.userId)) return false;
     const userSched = s.userSchedulesByDate?.[dateISO];
     const hasSwap = Boolean(s.swapsByDate?.[dateISO]);
     const forcedWork = Boolean((userSched?.isManualOverride && !userSched?.isOffDay) || (hasSwap && userSched && !userSched.isOffDay));

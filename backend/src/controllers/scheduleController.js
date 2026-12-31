@@ -1,5 +1,6 @@
 const scheduleService = require('../services/scheduleService');
 const employeeReplacementService = require('../services/employeeReplacementService');
+const dayOffSwapService = require('../services/dayOffSwapService');
 const { successResponse } = require('../utils/response');
 const { AppError, ErrorCodes } = require('../utils/AppError');
 
@@ -339,6 +340,34 @@ class ScheduleController {
                 result,
                 `Jadwal ${result.daysAffected} hari berhasil diperbarui`
             );
+        } catch (err) {
+            next(err);
+        }
+    }
+
+    async previewDayOffSwap(req, res, next) {
+        try {
+            return successResponse(res, 200, await dayOffSwapService.preview(req.body || {}));
+        } catch (err) {
+            next(err);
+        }
+    }
+
+    async applyDayOffSwap(req, res, next) {
+        try {
+            const result = await dayOffSwapService.apply(req.body || {});
+
+            // Ringkas: kolom audit_logs.details hanya VARCHAR(191).
+            const auditService = require('../services/auditService');
+            await auditService.log({
+                userId: req.user.id,
+                action: 'UPDATE',
+                entityType: 'DAY_OFF_SWAP',
+                entityId: String(result.days[0].offUserId),
+                details: { swap: result.days.map((d) => ({ date: d.date, off: d.offUserId, work: d.workUserId })) },
+            });
+
+            return successResponse(res, 200, result, 'Libur berhasil ditukar, jobdesk ikut berpindah');
         } catch (err) {
             next(err);
         }

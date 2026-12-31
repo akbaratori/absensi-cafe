@@ -2,6 +2,7 @@ const { AppError } = require('../utils/AppError');
 const prisma = require('../utils/database');
 const { isWeeklyOffDay } = require('../utils/weeklyOffDay');
 const { joinJobdesks } = require('../utils/jobdesk');
+const { offDaysOfRequest } = require('../utils/approvedOffDays');
 const { loadShiftMapByNumber, parseShiftNumber } = require('../utils/shiftResolver');
 const { loadReplacements, ownerOnDate, inactiveDatesInWeek } = require('../utils/employeeReplacement');
 
@@ -2430,10 +2431,7 @@ class RotationService {
       }
     }
 
-    // 2. OffDayRequest APPROVED — swap-aware:
-    //    - Swap (targetUserId ada): pemohon LIBUR di workDate (dia ambil libur
-    //      target), target LIBUR di offDate (dia ambil libur pemohon).
-    //    - Legacy (targetUserId null): pemohon libur di offDate biasa.
+    // 2. OffDayRequest APPROVED (arah tukarnya diatur di offDaysOfRequest)
     const offRequests = await prisma.offDayRequest.findMany({
       where: {
         status: 'APPROVED',
@@ -2452,23 +2450,10 @@ class RotationService {
           },
         ],
       },
-      select: { userId: true, targetUserId: true, offDate: true, workDate: true },
+      select: { userId: true, targetUserId: true, offDate: true, workDate: true, mode: true },
     });
-    for (const r of offRequests) {
-      const offISO = toISO(r.offDate);
-      const workISO = toISO(r.workDate);
-      if (r.targetUserId == null) {
-        // Legacy: permintaan libur biasa tanpa swap
-        if (dateISOs.includes(offISO)) mark(r.userId, offISO);
-        continue;
-      }
-      // Swap: pemohon libur di workDate, target libur di offDate
-      if (rosterUserIds.includes(r.userId) && dateISOs.includes(workISO)) {
-        mark(r.userId, workISO);
-      }
-      if (r.targetUserId && rosterUserIds.includes(r.targetUserId) && dateISOs.includes(offISO)) {
-        mark(r.targetUserId, offISO);
-      }
+    for (const { userId, date } of offRequests.flatMap(offDaysOfRequest)) {
+      if (rosterUserIds.includes(userId) && dateISOs.includes(date)) mark(userId, date);
     }
 
     // 3. User.offDay (libur mingguan tetap)
@@ -2575,12 +2560,15 @@ class RotationService {
       for (const iso of dateISOs) if (iso >= start && iso <= end) mark(l.userId, iso);
     }
 
-    // 2. OffDayRequest APPROVED — libur pada offDate
+    // 2. OffDayRequest APPROVED (arah tukarnya diatur di offDaysOfRequest)
+    const requestRange = { gte: fromDate, lte: toDate };
     const offRequests = await prisma.offDayRequest.findMany({
-      where: { userId: { in: userIds }, status: 'APPROVED', offDate: { gte: fromDate, lte: toDate } },
-      select: { userId: true, offDate: true },
+      where: { status: 'APPROVED', OR: [{ offDate: requestRange }, { workDate: requestRange }] },
+      select: { userId: true, targetUserId: true, offDate: true, workDate: true, mode: true },
     });
-    for (const r of offRequests) mark(r.userId, toISO(r.offDate));
+    for (const { userId, date } of offRequests.flatMap(offDaysOfRequest)) {
+      if (userIds.includes(userId) && dateISOs.includes(date)) mark(userId, date);
+    }
 
     // 3. User.offDay (hari libur mingguan)
     const users = await prisma.user.findMany({ where: { id: { in: userIds } }, select: { id: true, offDay: true } });
