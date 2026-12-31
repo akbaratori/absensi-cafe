@@ -4,9 +4,7 @@ import { useAuth } from '../../contexts/AuthContext';
 import rotationService from '../../services/rotationService';
 import { LoadingSpinner } from '../../components/shared/Loading';
 import { toWitaDateKey } from '../../utils/dateKey';
-import { getUsersOnDayWithOffDay, getOffRowsOnDay, getBackupJobdesk } from '../../utils/teamSchedule';
-
-const SHIFTS = [1, 2];
+import { getUsersOnDayWithOffDay, getOffRowsOnDay, getBackupJobdesk, getShiftNumbers } from '../../utils/teamSchedule';
 
 const addDays = (dateISO, days) => {
     const d = new Date(`${dateISO}T00:00:00Z`);
@@ -20,7 +18,7 @@ const formatDate = (dateISO, options) =>
 /** Isi satu posisi pada satu tanggal, siap ditampilkan. */
 const buildDay = ({ position, schedule }, dateISO, offDaySet, backups) => {
     const dayBackups = backups.filter((b) => b.date === dateISO);
-    const shifts = SHIFTS.map((n) => ({
+    const shifts = getShiftNumbers(schedule).map((n) => ({
         number: n,
         ...getUsersOnDayWithOffDay(schedule, dateISO, n, offDaySet, dayBackups, position.id),
     }));
@@ -205,7 +203,7 @@ const TeamSchedulePage = () => {
                 </div>
             );
         }
-        const rows = SHIFTS.map((n, si) => ({
+        const rows = p.days[0].shifts.map(({ number: n }, si) => ({
             key: n,
             label: `Shift ${n}`,
             cell: (d, i) => <ShiftPeople shift={p.days[i].shifts[si]} dateISO={d} myId={myId} shiftById={shiftById} />,

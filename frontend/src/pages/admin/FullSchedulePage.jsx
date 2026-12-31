@@ -15,7 +15,7 @@ import Modal from '../../components/shared/Modal';
 import Button from '../../components/shared/Button';
 import { showSuccess, showError } from '../../hooks/useToast';
 import { stationLetterLabel, stationLetterOf } from '../../utils/kitchenStations';
-import { getUsersOnDayWithOffDay, getOffRowsOnDay, getBackupJobdesk } from '../../utils/teamSchedule';
+import { getShiftNumbers, getUsersOnDayWithOffDay, getOffRowsOnDay, getBackupJobdesk } from '../../utils/teamSchedule';
 
 function LoadingSpinner() {
   return (
@@ -737,9 +737,9 @@ export default function FullSchedulePage() {
                 </tr>
               </thead>
               <tbody>
-                {[1, 2].map(shiftNum => (
+                {getShiftNumbers(schedule).map(shiftNum => (
                   <tr key={shiftNum} className="border-t border-gray-100 dark:border-gray-700">
-                    <td className={`px-3 py-2 font-medium whitespace-nowrap text-sm ${shiftNum === 1 ? 'bg-blue-50 dark:bg-blue-900/20 text-blue-700 dark:text-blue-300' : 'bg-green-50 dark:bg-green-900/20 text-green-700 dark:text-green-300'}`}>Shift {shiftNum}</td>
+                    <td className={`px-3 py-2 font-medium whitespace-nowrap text-sm ${shiftNum === 1 ? 'bg-blue-50 dark:bg-blue-900/20 text-blue-700 dark:text-blue-300' : shiftNum === 2 ? 'bg-green-50 dark:bg-green-900/20 text-green-700 dark:text-green-300' : 'bg-amber-50 dark:bg-amber-900/20 text-amber-700 dark:text-amber-300'}`}>Shift {shiftNum}{shiftNum === 3 && <span className="block text-[10px] font-normal">Part time</span>}</td>
                     {dLabels.map(dl => {
                       const backupsOnDay = backupsByDate.get(dl.date) || [];
                       const { working, offDay, deployedElsewhere, movedToOtherShift, absent } = getUsersOnDayWithOffDay(schedule, dl.date, shiftNum, offDaySet, backupsOnDay, position.id);
@@ -929,24 +929,21 @@ export default function FullSchedulePage() {
       }
       getWeekDates(ws).forEach((dateISO) => {
         const backups = backupsByDate.get(dateISO) || [];
-        const { working: s1, movedToOtherShift: mv1, absent: ab1 } = getUsersOnDayWithOffDay(schedule, dateISO, 1, offDaySet, backups, position.id);
-        const { working: s2, movedToOtherShift: mv2, absent: ab2 } = getUsersOnDayWithOffDay(schedule, dateISO, 2, offDaySet, backups, position.id);
-
         const fmtMove = (u) => `~${u.name}~ → Shift ${u.targetShift}`;
         const fmtAbsent = (u) => `~${u.name}~${u.backupName ? ` → ${u.backupName}` : ''}`;
         const fmtWork = (u) => u.jobdesk ? `${u.name} (${u.jobdesk})` : u.name;
 
-        const s1Names = [...s1.map(fmtWork), ...mv1.map(fmtMove), ...ab1.map(fmtAbsent)];
-        const s2Names = [...s2.map(fmtWork), ...mv2.map(fmtMove), ...ab2.map(fmtAbsent)];
-
         out.push(`*${fmtDay(dateISO)}*`);
-        out.push(`• Shift 1: ${s1Names.length ? s1Names.join(', ') : '—'}`);
-        out.push(`• Shift 2: ${s2Names.length ? s2Names.join(', ') : '—'}`);
+        getShiftNumbers(schedule).forEach((n) => {
+          const { working, movedToOtherShift, absent } = getUsersOnDayWithOffDay(schedule, dateISO, n, offDaySet, backups, position.id);
+          const names = [...working.map(fmtWork), ...movedToOtherShift.map(fmtMove), ...absent.map(fmtAbsent)];
+          out.push(`• Shift ${n}: ${names.length ? names.join(', ') : '—'}`);
+        });
       });
       // Info libur minggu ini (gabungan semua hari)
       const offNames = new Map(); // name -> [tgl]
       getWeekDates(ws).forEach((dateISO) => {
-        [1, 2].forEach((shiftNum) => {
+        getShiftNumbers(schedule).forEach((shiftNum) => {
           const { offDay } = getUsersOnDayWithOffDay(schedule, dateISO, shiftNum, offDaySet, backupsByDate.get(dateISO) || [], position.id);
           offDay.forEach((u) => {
             if (!offNames.has(u.name)) offNames.set(u.name, []);

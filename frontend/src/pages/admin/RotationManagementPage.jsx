@@ -3,6 +3,8 @@ import toast from 'react-hot-toast';
 import rotationService from '../../services/rotationService';
 import MonthlyBackupModal from '../../components/admin/MonthlyBackupModal';
 import { getUsers } from '../../services/adminService';
+import { getAllShifts, updateShift } from '../../services/shiftService';
+import { formatMonth, monthOptions } from '../../utils/months';
 import { LoadingSpinner } from '../../components/shared/Loading';
 import ManualOffDayPanel from '../../components/admin/ManualOffDayPanel';
 
@@ -129,6 +131,10 @@ function StepIndicator({ currentStep }) {
   );
 }
 
+// ─── Shift part time ──────────────────────────────────────────────────────────
+const PART_TIME_SHIFT = 3;
+const PART_TIME_HOURS = { startTime: '17:00', endTime: '23:00' };
+
 // ─── Monthly Calendar with understaffed highlights ────────────────────────────
 function MonthCalendar({ month, understaffed, roster, users, positionId, onAssignBackup, monthSchedule, onEditDate }) {
   if (!month) return null;
@@ -222,6 +228,8 @@ function MonthCalendar({ month, understaffed, roster, users, positionId, onAssig
                             ? 'text-gray-400 dark:text-gray-500'
                             : a.shiftNumber === 1
                             ? 'text-emerald-600 dark:text-emerald-400'
+                            : a.shiftNumber === PART_TIME_SHIFT
+                            ? 'text-amber-600 dark:text-amber-400'
                             : 'text-indigo-600 dark:text-indigo-400'
                         }`}
                         title={`${name} — ${label}${isManual ? ' (manual)' : ''}`}
@@ -249,13 +257,13 @@ function MonthCalendar({ month, understaffed, roster, users, positionId, onAssig
       </div>
       <div className="flex items-center gap-4 mt-2 text-xs text-gray-500 dark:text-gray-400 flex-wrap">
         <span className="flex items-center gap-1"><span className="w-3 h-3 bg-red-100 dark:bg-red-900/40 rounded border border-red-200 dark:border-red-800 inline-block" /> Kekurangan staff</span>
-        <span className="flex items-center gap-1 text-blue-600 dark:text-blue-400">S1 = Shift 1, S2 = Shift 2, angka = kurang berapa orang</span>
+        <span className="flex items-center gap-1 text-blue-600 dark:text-blue-400">S1 = Shift 1, S2 = Shift 2, S3 = part time, angka = kurang berapa orang</span>
         <span className="flex items-center gap-1 text-amber-600 dark:text-amber-400">✎ = diubah manual oleh admin</span>
       </div>
       {/* Petunjuk ini penting: tanpa keterangan, kalender terlihat seperti
           tampilan baca-saja padahal tiap tanggal bisa diklik untuk ganti shift. */}
       <p className="text-xs text-gray-500 dark:text-gray-400 mt-2">
-        💡 <b>Klik tanggal mana pun</b> untuk memindahkan shift pegawai hari itu (S1 / S2 / OFF).
+        💡 <b>Klik tanggal mana pun</b> untuk memindahkan shift pegawai hari itu (S1 / S2 / S3 / OFF).
         Perubahan disimpan langsung, ditandai ✎, dan <b>tidak tertimpa</b> saat generate ulang.
       </p>
     </div>
@@ -471,7 +479,7 @@ function EditScheduleModal({ date, assignments, roster, onClose, onSave, onReset
         </div>
 
         <p className="text-xs text-gray-500 dark:text-gray-400 mb-3">
-          Klik <b>S1</b> / <b>S2</b> untuk memindah shift pegawai pada tanggal ini, atau <b>OFF</b> untuk
+          Klik <b>S1</b> / <b>S2</b> / <b>S3</b> (part time) untuk memindah shift pegawai pada tanggal ini, atau <b>OFF</b> untuk
           meliburkan. Perubahan disimpan langsung, ditandai ✎ (manual), dan <b>tidak tertimpa</b> saat
           generate ulang. Tekan <b>Auto</b> untuk membatalkan dan kembali ke jadwal rotasi otomatis.
         </p>
@@ -518,6 +526,17 @@ function EditScheduleModal({ date, assignments, roster, onClose, onSave, onReset
                     } disabled:opacity-50`}
                   >
                     S2
+                  </button>
+                  <button
+                    onClick={() => handleSet(ru.userId, PART_TIME_SHIFT)}
+                    disabled={savingId === ru.userId}
+                    className={`px-2 py-1 text-xs rounded font-medium border ${
+                      !ru.isOffDay && ru.shiftNumber === PART_TIME_SHIFT
+                        ? 'bg-amber-600 text-white border-amber-600'
+                        : 'text-amber-600 border-amber-300 hover:bg-amber-50 dark:border-amber-700'
+                    } disabled:opacity-50`}
+                  >
+                    S3
                   </button>
                   <button
                     onClick={() => handleSet(ru.userId, 0)}
@@ -577,7 +596,7 @@ function EditScheduleModal({ date, assignments, roster, onClose, onSave, onReset
 // Satu tanggal = satu request, jadi jumlah hari ditampilkan sebelum menyimpan.
 function ShiftRangeModal({ positionName, roster, defaultStart, defaultEnd, onClose, onSave }) {
   const [userId, setUserId] = useState('');
-  const [mode, setMode] = useState('1'); // '1' | '2' | '0' (libur) | 'auto'
+  const [mode, setMode] = useState('1'); // '1' | '2' | '3' (part time) | '0' (libur) | 'auto'
   const [startDate, setStartDate] = useState(defaultStart || '');
   const [endDate, setEndDate] = useState(defaultEnd || '');
   const [saving, setSaving] = useState(false);
@@ -662,6 +681,7 @@ function ShiftRangeModal({ positionName, roster, defaultStart, defaultEnd, onClo
               >
                 <option value="1">Shift 1</option>
                 <option value="2">Shift 2</option>
+                <option value="3">Shift 3 (part time)</option>
                 <option value="0">Libur (OFF)</option>
                 <option value="auto">Auto — ikut rotasi otomatis</option>
               </select>
@@ -763,6 +783,7 @@ export default function RotationManagementPage() {
   const [previewWeek, setPreviewWeek] = useState(() => mondayISO(new Date())); // Senin minggu pratinjau
   const [rosterDraft, setRosterDraft] = useState([]); // urutan rotasi di modal (belum disimpan)
   const [monthlyBackupModal, setMonthlyBackupModal] = useState(false);
+  const [shift3, setShift3] = useState(null); // baris "Shift 3" di menu Shift; null = belum ada
   const [shiftRangeModal, setShiftRangeModal] = useState(false); // modal "Ubah Shift" (rentang tanggal)
 
   // State editor roster BULANAN: draft yang diedit di modal "Atur Roster".
@@ -770,6 +791,7 @@ export default function RotationManagementPage() {
   // selain itu -> edit/simpan snapshot roster untuk bulan tersebut.
   const [editRoster, setEditRoster] = useState([]);
   const [editRosterMonth, setEditRosterMonth] = useState(null);
+  const [editRosterIsSnapshot, setEditRosterIsSnapshot] = useState(false);
   // Snapshot roster untuk bulan yang sedang DIBUKA (di panel), dipakai indikator.
   const [monthRosterSnapshot, setMonthRosterSnapshot] = useState(null);
 
@@ -806,13 +828,22 @@ export default function RotationManagementPage() {
     }
   }, []);
 
+  const fetchShift3 = useCallback(async () => {
+    try {
+      const { data } = await getAllShifts();
+      setShift3((data || []).find((s) => /^shift\s*3\b/i.test(s.name.trim())) || null);
+    } catch (err) {
+      console.error('Gagal memuat shift:', err);
+    }
+  }, []);
+
   useEffect(() => {
     (async () => {
       setLoading(true);
-      await Promise.all([fetchPositions(), fetchUsers()]);
+      await Promise.all([fetchPositions(), fetchUsers(), fetchShift3()]);
       setLoading(false);
     })();
-  }, [fetchPositions, fetchUsers]);
+  }, [fetchPositions, fetchUsers, fetchShift3]);
 
   const openPosition = useCallback(async (pos) => {
     setSelectedPosition(pos);
@@ -970,43 +1001,41 @@ export default function RotationManagementPage() {
   };
 
   /**
-   * Buka modal "Atur Roster" dengan draft yang sesuai bulan yang sedang dibuka:
-   * - bulan berjalan -> edit roster live (perilaku lama);
-   * - bulan lain     -> edit/simpan snapshot bulan itu; bila belum ada snapshot,
-   *                     salin roster live sebagai draft awal.
+   * Buka "Atur Roster" untuk satu bulan:
+   * - bulan berjalan tanpa roster kustom -> edit roster berjalan;
+   * - selain itu -> edit roster kustom bulan itu (awalnya salinan roster berjalan).
+   *
+   * Anggota yang belum punya pilihan diisi dari pembagian Senin pertama bulan
+   * itu, supaya menyimpan tanpa mengubah apa pun tidak mengacak shift.
    */
-  const openRosterEditor = async () => {
-    if (!selectedPosition) return;
-    if (month === currentMonthISO()) {
-      setEditRoster((roster || []).map((r) => ({ ...r })));
-      setEditRosterMonth(null);
-    } else {
-      setEditRosterMonth(month);
-      try {
-        const res = await rotationService.getRosterMonth(selectedPosition.id, month);
-        const snap = res.data?.data?.roster || [];
-        setEditRoster(
-          snap.length
-            ? snap.map((r) => ({ userId: r.userId, user: r.user, shiftNumber: r.shiftNumber, fixedShift: r.fixedShift }))
-            : (roster || []).map((r) => ({ ...r })),
-        );
-      } catch (err) {
-        toast.error('Gagal memuat roster bulan: ' + (err.response?.data?.message || err.message));
-        setEditRoster((roster || []).map((r) => ({ ...r })));
-      }
+  const openRosterEditor = async (targetMonth = month) => {
+    if (!selectedPosition || !targetMonth) return;
+    try {
+      const res = await rotationService.getPosition(selectedPosition.id, undefined, targetMonth);
+      const { rosters, rosterIsSnapshot, rotationPreview } = res.data.data;
+      setEditRoster(rosters.map((r) => ({
+        userId: r.userId,
+        user: r.user,
+        shiftNumber: r.shiftNumber,
+        rosterShift: r.rosterShift
+          || (isPartTimeUser(r.userId) ? PART_TIME_SHIFT : rotationPreview.shift1UserIds.includes(r.userId) ? 1 : 2),
+      })));
+      setEditRosterIsSnapshot(rosterIsSnapshot);
+      setEditRosterMonth(targetMonth === currentMonthISO() && !rosterIsSnapshot ? null : targetMonth);
+      setMonth(targetMonth);
+      setRosterModal(true);
+    } catch (err) {
+      toast.error('Gagal memuat roster: ' + (err.response?.data?.error?.message || err.message));
     }
-    setRosterModal(true);
   };
 
   const handleSaveRoster = async () => {
     try {
-      // Urutan yang tampil di modal = URUTAN ROTASI. Jangan diurutkan ulang
-      // berdasarkan `shift` (perilaku lama) karena itu mengacak urutan rotasi
-      // yang justru dipakai generate.
-      const entries = editRoster.map((r, i) => ({
+      // Urutan di modal dipakai untuk antrian jobdesk, jadi jangan diurutkan ulang.
+      const entries = editRoster.map((r) => ({
         userId: r.userId,
-        shiftNumber: r.shiftNumber || (i < (selectedPosition?.rotationPreview?.shift1Count ?? selectedPosition?.shift1Capacity ?? 1) ? 1 : 2),
-        fixedShift: r.fixedShift ?? null,
+        shiftNumber: r.rosterShift,
+        rosterShift: r.rosterShift,
       }));
 
       if (editRosterMonth) {
@@ -1212,19 +1241,31 @@ export default function RotationManagementPage() {
     }
   };
 
+  const isPartTimeUser = (userId) => users.find((u) => u.id === userId)?.employmentType === 'PART_TIME';
+
   const addToRoster = (user) => {
     if (editRoster.find((r) => r.userId === user.id)) return toast.error('User sudah ada di roster');
-    // Ditempel di AKHIR urutan rotasi: paling belakang artinya paling akhir
-    // mendapat giliran Shift 1. Urutan bisa diubah lewat tombol ↑ ↓.
-    setEditRoster([...editRoster, { userId: user.id, user }]);
+    const countOf = (n) => editRoster.filter((r) => r.rosterShift === n).length;
+    const rosterShift = isPartTimeUser(user.id) ? PART_TIME_SHIFT : countOf(1) <= countOf(2) ? 1 : 2;
+    setEditRoster([...editRoster, { userId: user.id, user, rosterShift }]);
   };
   const removeFromRoster = (userId) => setEditRoster(editRoster.filter((r) => r.userId !== userId));
-  const setFixedShift = (userId, fixedShift) =>
-    setEditRoster(editRoster.map((r) => (r.userId === userId ? { ...r, fixedShift } : r)));
-  // Semua pegawai dikunci di shift yang sama → shift satunya tidak ada orangnya.
-  const emptyFixedShift = editRoster.length > 1
-    ? [1, 2].find((n) => editRoster.every((r) => r.fixedShift === 3 - n))
-    : undefined;
+  const setRosterShift = (userId, rosterShift) =>
+    setEditRoster(editRoster.map((r) => (r.userId === userId ? { ...r, rosterShift } : r)));
+  // Semua pegawai rolling mulai di shift yang sama → shift satunya kosong tiap minggu.
+  const rollingRoster = editRoster.filter((r) => r.rosterShift !== PART_TIME_SHIFT);
+  const allSameStart = rollingRoster.length > 1 && rollingRoster.every((r) => r.rosterShift === rollingRoster[0].rosterShift);
+  const shift3WrongHours = shift3 && (shift3.startTime !== PART_TIME_HOURS.startTime || shift3.endTime !== PART_TIME_HOURS.endTime);
+
+  const fixShift3Hours = async () => {
+    try {
+      await updateShift(shift3.id, PART_TIME_HOURS);
+      await fetchShift3();
+      toast.success('Jam Shift 3 diubah menjadi 17:00–23:00');
+    } catch (err) {
+      toast.error('Gagal mengubah jam Shift 3: ' + (err.response?.data?.error?.message || err.message));
+    }
+  };
   const moveRoster = (idx, dir) => {
     const next = [...editRoster];
     const target = idx + dir;
@@ -1241,7 +1282,9 @@ export default function RotationManagementPage() {
     (async () => {
       try {
         const res = await rotationService.getPosition(selectedPosition.id, previewWeek);
-        if (!cancelled) setSelectedPosition(res.data.data);
+        if (cancelled) return;
+        setSelectedPosition(res.data.data);
+        setRoster((res.data.data.rosters || []).map((r) => ({ ...r })));
       } catch {
         /* biarkan detail lama bila gagal */
       }
@@ -1254,15 +1297,11 @@ export default function RotationManagementPage() {
   // Pembagian Shift 1/2 yang BENAR-BENAR berlaku pada minggu pratinjau, dihitung
   // backend. Tidak memakai `roster.shiftNumber` karena kolom itu tidak dipakai
   // saat generate (lihat RotationService.generateWeek).
-  const previewShift1Ids = selectedPosition?.rotationPreview
-    ? new Set(selectedPosition.rotationPreview.shift1UserIds)
-    : null;
-  const shift1Roster = previewShift1Ids
-    ? roster.filter((r) => previewShift1Ids.has(r.userId))
-    : roster.filter((r) => (r.shiftNumber || 1) === 1);
-  const shift2Roster = previewShift1Ids
-    ? roster.filter((r) => !previewShift1Ids.has(r.userId))
-    : roster.filter((r) => (r.shiftNumber || 1) === 2);
+  const rotationPreview = selectedPosition?.rotationPreview;
+  const inShift = (ids) => roster.filter((r) => (ids || []).includes(r.userId));
+  const shift1Roster = inShift(rotationPreview?.shift1UserIds);
+  const shift2Roster = inShift(rotationPreview?.shift2UserIds);
+  const shift3Roster = inShift(rotationPreview?.shift3UserIds);
 
   return (
     <div className="p-4 md:p-6 max-w-6xl mx-auto">
@@ -1405,7 +1444,7 @@ export default function RotationManagementPage() {
                         <p className="text-xs text-gray-400">Kosong</p>
                       ) : shift1Roster.map((r, i) => (
                         <div key={r.userId} className="text-sm text-gray-700 dark:text-gray-200 py-0.5">
-                          {i + 1}. {getUserName(r.user) || `User ${r.userId}`}{r.fixedShift ? ' 📌' : ''}
+                          {i + 1}. {getUserName(r.user) || `User ${r.userId}`}
                         </div>
                       ))}
                     </div>
@@ -1419,10 +1458,22 @@ export default function RotationManagementPage() {
                         <p className="text-xs text-gray-400">Kosong</p>
                       ) : shift2Roster.map((r, i) => (
                         <div key={r.userId} className="text-sm text-gray-700 dark:text-gray-200 py-0.5">
-                          {i + 1}. {getUserName(r.user) || `User ${r.userId}`}{r.fixedShift ? ' 📌' : ''}
+                          {i + 1}. {getUserName(r.user) || `User ${r.userId}`}
                         </div>
                       ))}
                     </div>
+                    {shift3Roster.length > 0 && (
+                      <div className="col-span-2 p-3 bg-amber-50 dark:bg-amber-900/20 rounded-lg border border-amber-200 dark:border-amber-700">
+                        <div className="text-xs font-semibold text-amber-700 dark:text-amber-300 mb-2">
+                          Shift 3 part time — tetap ({shift3Roster.length})
+                        </div>
+                        {shift3Roster.map((r, i) => (
+                          <div key={r.userId} className="text-sm text-gray-700 dark:text-gray-200 py-0.5">
+                            {i + 1}. {getUserName(r.user) || `User ${r.userId}`}
+                          </div>
+                        ))}
+                      </div>
+                    )}
                   </div>
                 )}
 
@@ -1430,7 +1481,7 @@ export default function RotationManagementPage() {
                     pratinjau. Tanpa keterangan ini admin mengira daftar S1/S2
                     bersifat tetap dan tidak tahu bisa dipindah. */}
                 <p className="text-[11px] text-gray-500 dark:text-gray-400 mt-2">
-                  Pembagian di atas hasil rotasi otomatis minggu {previewWeek} (📌 = shift tetap). Untuk memindahkan
+                  Pembagian di atas hasil rolling minggu {previewWeek}. Untuk memindahkan
                   pegawai ke shift lain, pakai <b>🔁 Ubah Shift</b> (bisa beberapa tanggal sekaligus)
                   atau klik tanggal di kalender di bawah.
                 </p>
@@ -1461,9 +1512,8 @@ export default function RotationManagementPage() {
                   </div>
                 </div>
                 <p className="text-xs text-gray-500 dark:text-gray-400 mb-3">
-                  Urutan daftar di panel roster adalah <span className="font-medium">urutan rotasi</span>, bukan penugasan shift tetap.
-                  Tiap minggu urutan itu digeser {selectedPosition.rotationPreview?.step ?? selectedPosition.shift1Capacity} posisi,
-                  jadi Shift 1 dan Shift 2 bertukar sendiri tiap Senin. Berikut hasilnya untuk minggu {previewWeek}:
+                  Shift 1 dan Shift 2 bertukar tiap Senin, dimulai dari pilihan di Atur Roster pada Senin pertama
+                  bulan itu. Part time selalu di Shift 3. Berikut hasilnya untuk minggu {previewWeek}:
                 </p>
                 <div className="grid grid-cols-2 gap-3">
                   <div className="p-3 rounded-lg border border-blue-200 dark:border-blue-700 bg-blue-50 dark:bg-blue-900/20">
@@ -1775,29 +1825,38 @@ export default function RotationManagementPage() {
             <div className="flex items-center justify-between mb-3">
               <h2 className="text-lg font-semibold text-gray-800 dark:text-gray-100">
                 Atur Roster — {selectedPosition?.name}
-                {editRosterMonth ? ` (${editRosterMonth})` : ''}
               </h2>
               <button onClick={() => setRosterModal(false)} className="text-gray-400 hover:text-gray-600 text-xl">✕</button>
             </div>
 
+            <label className="block mb-3 text-sm font-medium text-gray-600 dark:text-gray-300">
+              Bulan
+              <select
+                value={editRosterMonth || month}
+                onChange={(e) => openRosterEditor(e.target.value)}
+                className="mt-1 block w-full px-3 py-2 border border-gray-300 dark:border-gray-600 rounded-lg text-sm font-normal bg-white dark:bg-gray-700 text-gray-800 dark:text-gray-100"
+              >
+                {monthOptions(editRosterMonth || month).map((m) => <option key={m} value={m}>{formatMonth(m)}</option>)}
+              </select>
+            </label>
+
             {editRosterMonth && (
               <p className="text-xs text-amber-700 dark:text-amber-300 bg-amber-50 dark:bg-amber-900/20 border border-amber-200 dark:border-amber-800 rounded-lg p-2 mb-3">
-                Mengedit roster untuk bulan <b>{editRosterMonth}</b> saja. Perubahan tersimpan
-                terpisah dan <b>tidak mengubah</b> roster bulan berjalan.
+                Roster ini hanya untuk <b>{formatMonth(editRosterMonth)}</b> dan <b>tidak mengubah</b> bulan lain.
               </p>
             )}
 
-            <p className="text-xs text-gray-500 dark:text-gray-400 mb-4 -mt-1">
-              Urutan di bawah adalah <span className="font-medium">urutan rotasi</span>. Tiap Senin urutan itu
-              digeser {selectedPosition?.rotationPreview?.step ?? selectedPosition?.shift1Capacity ?? 1} posisi,
-              sehingga Shift 1 dan Shift 2 bertukar otomatis
-              {selectedPosition?.scheduleAllWorking
-                ? ` (jumlah orang per shift mengikuti jumlah staff: ${selectedPosition?.rosters?.length || 0} staff → ${selectedPosition?.rotationPreview?.shift1Count ?? '-'}/${selectedPosition?.rotationPreview?.shift2Count ?? '-'})`
-                : ''}.
-              Badge S1/S2 menunjukkan posisi tiap orang pada minggu ini. Pakai ↑ ↓ untuk mengubah
-              urutan. Pilih <span className="font-medium">Tetap Shift 1/2</span> bila pegawai harus selalu
-              di shift itu; yang lain tetap bergilir. Berlaku setelah jadwal di-generate.
-            </p>
+            {!editRosterMonth && (
+              <p className="text-xs text-blue-700 dark:text-blue-300 bg-blue-50 dark:bg-blue-900/20 border border-blue-200 dark:border-blue-800 rounded-lg p-2 mb-3">
+                Roster berjalan: dipakai juga oleh <b>bulan berikutnya</b> yang belum punya roster sendiri.
+              </p>
+            )}
+
+            <ul className="text-xs text-gray-500 dark:text-gray-400 mb-4 list-disc pl-4 space-y-0.5">
+              <li><b>Shift 1 / 2 rolling</b>: shift di Senin pertama bulan itu, lalu bertukar tiap Senin.</li>
+              <li><b>Shift 3 part time</b>: selalu Shift 3, tidak ikut rolling.</li>
+              <li>Berlaku setelah jadwal di-generate.</li>
+            </ul>
 
             {/* Tambah user */}
             <div className="mb-4">
@@ -1827,7 +1886,7 @@ export default function RotationManagementPage() {
             {/* Daftar roster */}
             <div className="mb-4">
               <div className="flex items-center justify-between mb-2">
-                <span className="text-sm font-medium text-gray-600 dark:text-gray-300">Urutan Rotasi ({editRoster.length})</span>
+                <span className="text-sm font-medium text-gray-600 dark:text-gray-300">Anggota ({editRoster.length})</span>
                 {editRoster.length > 0 && (
                   <button onClick={() => setEditRoster([])} className="text-xs text-red-500 hover:text-red-700">Hapus Semua</button>
                 )}
@@ -1836,46 +1895,46 @@ export default function RotationManagementPage() {
                 <p className="text-gray-400 text-sm text-center py-4">Belum ada anggota</p>
               ) : (
                 <ul className="space-y-1.5">
-                  {editRoster.map((r, idx) => {
-                    const previewIdx = (selectedPosition?.rotationPreview?.shift1UserIds || []).indexOf(r.userId);
-                    return (
+                  {editRoster.map((r, idx) => (
                     <li key={r.userId} className="flex flex-wrap items-center justify-between gap-2 bg-gray-50 dark:bg-gray-700 rounded-lg px-3 py-2">
                       <span className="text-sm text-gray-700 dark:text-gray-200 flex items-center gap-2 min-w-0">
                         <span className="w-5 h-5 shrink-0 bg-gray-300 dark:bg-gray-600 text-gray-700 dark:text-gray-200 rounded-full text-xs flex items-center justify-center">{idx + 1}</span>
                         <span className="truncate">{getUserName(r.user) || `User ${r.userId}`}</span>
-                        <span className={`shrink-0 text-[10px] px-1.5 py-0.5 rounded-full ${previewIdx >= 0 ? 'bg-blue-100 text-blue-700 dark:bg-blue-900/40 dark:text-blue-300' : 'bg-purple-100 text-purple-700 dark:bg-purple-900/40 dark:text-purple-300'}`}>
-                          S{previewIdx >= 0 ? 1 : 2} minggu ini
-                        </span>
                       </span>
                       <div className="flex items-center gap-1 ml-auto">
                         <select
                           aria-label={`Shift ${getUserName(r.user)}`}
-                          value={r.fixedShift ?? ''}
-                          onChange={(e) => setFixedShift(r.userId, e.target.value ? Number(e.target.value) : null)}
-                          className={`px-2 py-1 border rounded-lg text-xs bg-white dark:bg-gray-800 text-gray-800 dark:text-gray-100 ${r.fixedShift ? 'border-green-500 font-semibold' : 'border-gray-300 dark:border-gray-600'}`}
+                          value={r.rosterShift}
+                          onChange={(e) => setRosterShift(r.userId, Number(e.target.value))}
+                          className="px-2 py-1 border border-gray-300 dark:border-gray-600 rounded-lg text-xs bg-white dark:bg-gray-800 text-gray-800 dark:text-gray-100"
                         >
-                          <option value="">Rotasi otomatis</option>
-                          <option value="1">Tetap Shift 1</option>
-                          <option value="2">Tetap Shift 2</option>
+                          <option value={1}>Shift 1 rolling</option>
+                          <option value={2}>Shift 2 rolling</option>
+                          <option value={PART_TIME_SHIFT}>Shift 3 part time</option>
                         </select>
                         <button onClick={() => moveRoster(idx, -1)} disabled={idx === 0} className="px-1.5 py-1 text-gray-500 disabled:opacity-30">↑</button>
                         <button onClick={() => moveRoster(idx, 1)} disabled={idx === editRoster.length - 1} className="px-1.5 py-1 text-gray-500 disabled:opacity-30">↓</button>
                         <button onClick={() => removeFromRoster(r.userId)} className="px-1.5 py-1 text-red-500 hover:text-red-700">✕</button>
                       </div>
                     </li>
-                    );
-                  })}
+                  ))}
                 </ul>
               )}
-              {emptyFixedShift && (
+              {allSameStart && (
                 <p className="mt-2 text-xs text-amber-700 dark:text-amber-300">
-                  ⚠️ Semua pegawai dikunci di shift yang sama, jadi Shift {emptyFixedShift} akan kosong.
+                  ⚠️ Semua pegawai rolling mulai di shift yang sama, jadi tiap minggu salah satu shift kosong.
+                </p>
+              )}
+              {shift3WrongHours && editRoster.some((r) => r.rosterShift === PART_TIME_SHIFT) && (
+                <p className="mt-2 text-xs text-amber-700 dark:text-amber-300">
+                  ⚠️ Jam {shift3.name} sekarang {shift3.startTime}–{shift3.endTime}, bukan 17:00–23:00.{' '}
+                  <button onClick={fixShift3Hours} className="underline font-semibold">Ubah ke 17:00–23:00</button>
                 </p>
               )}
             </div>
 
             <div className="flex justify-end gap-2 border-t border-gray-200 dark:border-gray-700 pt-4">
-              {editRosterMonth && monthRosterSnapshot && monthRosterSnapshot.length > 0 && (
+              {editRosterMonth && editRosterIsSnapshot && (
                 <button
                   onClick={handleDeleteRosterMonth}
                   className="px-4 py-2 mr-auto bg-red-50 dark:bg-red-900/30 text-red-600 dark:text-red-300 border border-red-200 dark:border-red-800 rounded-lg text-sm hover:bg-red-100 dark:hover:bg-red-900/50 font-medium"
@@ -1885,7 +1944,7 @@ export default function RotationManagementPage() {
               )}
               <button onClick={() => setRosterModal(false)} className="px-4 py-2 bg-gray-100 dark:bg-gray-700 text-gray-700 dark:text-gray-200 rounded-lg text-sm">Batal</button>
               <button onClick={handleSaveRoster} className="px-4 py-2 bg-green-600 text-white rounded-lg text-sm hover:bg-green-700 font-medium">
-                {editRosterMonth ? `Simpan roster untuk ${editRosterMonth} saja` : 'Simpan Roster'}
+                {editRosterMonth ? `Simpan roster ${formatMonth(editRosterMonth)}` : 'Simpan Roster'}
               </button>
             </div>
           </div>

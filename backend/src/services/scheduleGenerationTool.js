@@ -65,7 +65,7 @@ async function resolvePositions(name) {
   return matches;
 }
 
-/** Rencana satu posisi: siapa di Shift 1/2 tiap minggu, dihitung oleh generator rotasi. */
+/** Rencana satu posisi: siapa di Shift 1/2/3 tiap minggu, dihitung oleh generator rotasi. */
 async function planPosition(position, weeks) {
   const [rotationState, replacements] = await Promise.all([
     prisma.rotationState.findFirst({ where: { positionId: position.id } }),
@@ -92,7 +92,13 @@ async function planPosition(position, weeks) {
     const holders = (ids) => [...new Set(ids.flatMap((id) => (
       Array.from({ length: 7 }, (_, d) => ownerOnDate(id, addDaysISO(weekStart, d), replacements))
     )))];
-    plan.push({ weekStart, shift1: holders(preview.shift1UserIds), shift2: holders(preview.shift2UserIds) });
+    plan.push({
+      weekStart,
+      shift1: holders(preview.shift1UserIds),
+      shift2: holders(preview.shift2UserIds),
+      // Part time; hanya dikirim bila ada supaya posisi lain tetap ringkas.
+      ...(preview.shift3UserIds.length && { shift3: holders(preview.shift3UserIds) }),
+    });
   }
   return { plan };
 }
@@ -116,7 +122,7 @@ async function siapkanJadwalBulanan(args, { today }) {
     throw new ToolInputError(`${warnings.join(' ')} Belum ada jadwal yang bisa dibuat.`);
   }
 
-  const idsOf = (plan) => [...new Set(plan.flatMap((w) => [...w.shift1, ...w.shift2]))];
+  const idsOf = (plan) => [...new Set(plan.flatMap((w) => [...w.shift1, ...w.shift2, ...(w.shift3 || [])]))];
   const allIds = [...new Set(planned.flatMap((p) => idsOf(p.plan)))];
   const lastDay = isoOf(new Date(Date.UTC(year, mon, 0)));
   const monthDates = [];
@@ -155,7 +161,12 @@ async function siapkanJadwalBulanan(args, { today }) {
     positions: planned.map(({ position, plan }) => ({
       id: position.id,
       name: position.name,
-      weeks: plan.map((w) => ({ weekStart: w.weekStart, shift1: names(w.shift1), shift2: names(w.shift2) })),
+      weeks: plan.map((w) => ({
+        weekStart: w.weekStart,
+        shift1: names(w.shift1),
+        shift2: names(w.shift2),
+        ...(w.shift3 && { shift3: names(w.shift3) }),
+      })),
     })),
     warnings,
   };

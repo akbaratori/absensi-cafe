@@ -108,7 +108,8 @@ async function planMonth(positionId, month, rawUserIds, today = todayWita()) {
     const monday = mondayOf(date);
     const week = Array.from({ length: 7 }, (_, i) => toISO(toDate(monday).getTime() + i * DAY_MS));
     for (const w of weekly) {
-      if (toISO(w.weekStart) !== monday || !isOff(w.userId, date)) continue;
+      // Libur part time (Shift 3) tidak dihitung kekurangan, sama seperti laporan generate.
+      if (w.shiftNumber === 3 || toISO(w.weekStart) !== monday || !isOff(w.userId, date)) continue;
       if (inactiveDatesInWeek(w.userId, week, replacements).includes(date)) continue;
       const existing = existingBySlot.get(`${w.userId}|${date}`);
       slots.push({

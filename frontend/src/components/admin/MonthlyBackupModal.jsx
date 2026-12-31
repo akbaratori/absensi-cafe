@@ -1,21 +1,13 @@
 import { useEffect, useState } from 'react';
 import toast from 'react-hot-toast';
 import rotationService from '../../services/rotationService';
+import { formatMonth, monthOptions } from '../../utils/months';
 
 const SAVE_BATCH = 5; // per request, supaya tidak melewati batas 60 detik server
 const errorText = (err) => err.response?.data?.error?.message || err.response?.data?.message || err.message;
 const slotKey = (s) => `${s.absentUserId}|${s.date}`;
 const formatDay = (iso) => new Date(`${iso}T00:00:00Z`)
   .toLocaleDateString('id-ID', { weekday: 'short', day: 'numeric', month: 'short', timeZone: 'UTC' });
-const formatMonth = (ym) => new Date(`${ym}-01T00:00:00Z`)
-  .toLocaleDateString('id-ID', { month: 'long', year: 'numeric', timeZone: 'UTC' });
-
-/** Bulan berjalan + 5 bulan ke depan ('YYYY-MM'); bulan yang sudah lewat tidak bisa diisi. */
-const upcomingMonths = () => {
-  const now = new Date();
-  return Array.from({ length: 6 }, (_, i) =>
-    new Date(Date.UTC(now.getFullYear(), now.getMonth() + i, 1)).toISOString().slice(0, 7));
-};
 
 /**
  * Backup satu bulan: admin memilih nama pegawai, sistem mengisi semua hari
@@ -96,7 +88,6 @@ export default function MonthlyBackupModal({ position, month, onMonthChange, can
     }
   };
 
-  const months = [...new Set([month, ...upcomingMonths()])].sort();
   const changeMonth = (next) => {
     // Rencana bulan lama tidak boleh tersimpan ke bulan baru.
     setPlan(null);
@@ -120,7 +111,7 @@ export default function MonthlyBackupModal({ position, month, onMonthChange, can
           Bulan
           <select value={month} onChange={(e) => changeMonth(e.target.value)} disabled={saving}
             className="mt-1 block w-full px-3 py-2 border border-gray-300 dark:border-gray-600 rounded-lg text-sm font-normal bg-white dark:bg-gray-700 text-gray-800 dark:text-gray-100">
-            {months.map((m) => <option key={m} value={m}>{formatMonth(m)}</option>)}
+            {monthOptions(month).map((m) => <option key={m} value={m}>{formatMonth(m)}</option>)}
           </select>
         </label>
 

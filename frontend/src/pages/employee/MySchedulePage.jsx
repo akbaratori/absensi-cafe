@@ -10,6 +10,8 @@ import { ChevronLeft, ChevronRight, Calendar as CalendarIcon, Clock, Coffee, Che
 import { format, startOfMonth, endOfMonth, eachDayOfInterval, isSameMonth, isSameDay, addMonths, subMonths, getDay, isToday } from 'date-fns';
 import { id } from 'date-fns/locale';
 
+const SHIFT_NAMES = { 1: 'Pagi', 2: 'Siang', 3: 'Part Time' };
+
 const ROLE_GUIDE = [
     {
         role: 'A - MAIN COOK (Masak Utama)',
@@ -403,13 +405,13 @@ const MySchedulePage = () => {
                                                     ? 'bg-blue-50 text-blue-700 border-blue-100 dark:bg-blue-900/20 dark:text-blue-300 dark:border-blue-800'
                                                     : 'bg-orange-50 text-orange-700 border-orange-100 dark:bg-orange-900/20 dark:text-orange-300 dark:border-orange-800'
                                                     }`}>
-                                                    {schedule.shiftLabel || (schedule.shiftNumber === 1 ? 'Pagi' : 'Siang')}
+                                                    {schedule.shiftLabel || SHIFT_NAMES[schedule.shiftNumber]}
                                                 </div>
                                                 )}
                                                 {/* Info perubahan shift karena backup — cegah salah paham jam masuk */}
                                                 {schedule.isBackup && schedule.originalShiftNumber && schedule.originalShiftNumber !== schedule.shiftNumber && (
                                                 <div className="text-[10px] leading-tight text-center text-amber-600 dark:text-amber-400 italic">
-                                                    Jadwal asli: {schedule.originalShiftNumber === 1 ? 'Pagi' : 'Siang'} → masuk {schedule.shiftNumber === 1 ? 'Pagi' : 'Siang'} (backup)
+                                                    Jadwal asli: {SHIFT_NAMES[schedule.originalShiftNumber]} → masuk {SHIFT_NAMES[schedule.shiftNumber]} (backup)
                                                 </div>
                                                 )}
 
@@ -502,12 +504,12 @@ const MySchedulePage = () => {
                                             <div className="grid grid-cols-1 gap-1">
                                                 <div className="flex justify-between items-center">
                                                     <p className="font-semibold text-gray-900 dark:text-white">
-                                                        {schedule.shiftLabel ? schedule.shiftLabel : schedule.shiftNumber === 1 ? 'Shift Pagi' : schedule.shiftNumber === 2 ? 'Shift Siang' : '🔄 Backup'}
+                                                        {schedule.shiftLabel ? schedule.shiftLabel : SHIFT_NAMES[schedule.shiftNumber] ? `Shift ${SHIFT_NAMES[schedule.shiftNumber]}` : '🔄 Backup'}
                                                     </p>
                                                 </div>
                                                 {schedule.isBackup && schedule.originalShiftNumber && schedule.originalShiftNumber !== schedule.shiftNumber && (
                                                     <p className="text-xs text-amber-600 dark:text-amber-400 italic">
-                                                        Jadwal asli: {schedule.originalShiftNumber === 1 ? 'Pagi' : 'Siang'} → masuk {schedule.shiftNumber === 1 ? 'Pagi' : 'Siang'} (backup)
+                                                        Jadwal asli: {SHIFT_NAMES[schedule.originalShiftNumber]} → masuk {SHIFT_NAMES[schedule.shiftNumber]} (backup)
                                                     </p>
                                                 )}
 

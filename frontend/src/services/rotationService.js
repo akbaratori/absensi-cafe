@@ -3,8 +3,9 @@ import api from './api';
 const rotationService = {
   // Posisi
   listPositions: () => api.get('/rotation'),
-  getPosition: (id, weekStart) =>
-    api.get(`/rotation/${id}`, weekStart ? { params: { weekStart } } : undefined),
+  // `month` ('YYYY-MM'): roster bulan itu + pratinjau Senin pertamanya
+  getPosition: (id, weekStart, month) =>
+    api.get(`/rotation/${id}`, { params: { weekStart, month } }),
   createPosition: (data) => api.post('/rotation', data),
   updatePosition: (id, data) => api.put(`/rotation/${id}`, data),
   getJobdesks: (id) => api.get(`/rotation/${id}/jobdesks`),

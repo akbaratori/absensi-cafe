@@ -5,6 +5,13 @@
  * keduanya selalu menampilkan hasil yang sama.
  */
 
+/** Baris shift yang perlu ditampilkan: Shift 3 (part time) hanya bila ada orangnya. */
+export function getShiftNumbers(schedule) {
+  const hasShift3 = (schedule?.schedules || []).some((s) => s.shiftNumber === 3
+    || Object.values(s.userSchedulesByDate || {}).some((d) => d?.shiftNumber === 3 && !d.isOffDay));
+  return hasShift3 ? [1, 2, 3] : [1, 2];
+}
+
 export function getUsersOnDayWithOffDay(schedule, dateISO, shiftNum, offDaySet, backupsOnDay = [], currentPositionId = null) {
   if (!schedule || !schedule.schedules?.length) return { working: [], offDay: [], deployedElsewhere: [], movedToOtherShift: [], absent: [] };
   
@@ -26,9 +33,8 @@ export function getUsersOnDayWithOffDay(schedule, dateISO, shiftNum, offDaySet, 
     // Effective shift for this day (prioritize manual override from userSchedule, then swap target shift)
     let effectiveShift = s.shiftNumber;
     if (userSched?.shiftNumber != null) {
-      // Map shift 3 (DB id 3 / shift 2) or custom shift numbers to valid table rows (1 or 2)
-      // If userSched has shiftId / shiftNumber, use it; if shiftNumber > 2 or mismatch, fallback to weekly shiftNumber
-      effectiveShift = userSched.shiftNumber > 2 ? 2 : userSched.shiftNumber;
+      // shiftNumber berasal dari NAMA shift. Baris tabel hanya 1-3; nomor lain ikut baris 2.
+      effectiveShift = userSched.shiftNumber > 3 ? 2 : userSched.shiftNumber;
     } else if (hasSwap && swapInfo?.withUserId) {
       // Fallback jika userSched belum tersinkron shiftId: gunakan shift lawan swap di roster
       const partnerSched = schedule.schedules.find(p => p.userId === swapInfo.withUserId);

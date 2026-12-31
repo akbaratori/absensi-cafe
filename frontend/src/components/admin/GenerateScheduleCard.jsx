@@ -65,7 +65,8 @@ const GenerateScheduleCard = ({ plan }) => {
                 <tr>
                   <th className="py-1 pr-4 font-medium">Minggu</th>
                   <th className="py-1 pr-4 font-medium">Shift 1</th>
-                  <th className="py-1 font-medium">Shift 2</th>
+                  <th className="py-1 pr-4 font-medium">Shift 2</th>
+                  {p.weeks.some((w) => w.shift3) && <th className="py-1 font-medium">Shift 3 (part time)</th>}
                 </tr>
               </thead>
               <tbody className="divide-y divide-gray-100 dark:divide-gray-700 align-top">
@@ -73,7 +74,8 @@ const GenerateScheduleCard = ({ plan }) => {
                   <tr key={w.weekStart}>
                     <td className="py-2 pr-4 whitespace-nowrap">{formatWeek(w.weekStart)}</td>
                     <td className="py-2 pr-4">{w.shift1.join(', ') || '-'}</td>
-                    <td className="py-2">{w.shift2.join(', ') || '-'}</td>
+                    <td className="py-2 pr-4">{w.shift2.join(', ') || '-'}</td>
+                    {p.weeks.some((x) => x.shift3) && <td className="py-2">{w.shift3?.join(', ') || '-'}</td>}
                   </tr>
                 ))}
               </tbody>
