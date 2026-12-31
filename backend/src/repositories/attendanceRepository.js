@@ -1,4 +1,5 @@
 const prisma = require('../utils/database');
+const { hasWeeklyOffDay } = require('../utils/weeklyOffDay');
 const { witaStartOf, witaEndOf, witaDayBounds } = require('../utils/attendanceHelpers');
 
 // Joi.date().iso() mengubah "YYYY-MM-DD" jadi UTC midnight; slice(0,10) = tanggal kalender.
@@ -345,12 +346,9 @@ class AttendanceRepository {
 
     // Count employees whose static offDay matches today's day of week
     const dayOfWeek = targetDate.getUTCDay(); // 0=Sun ... 6=Sat
-    const staticOffDayCount = await prisma.user.count({
-      where: {
-        isActive: true,
-        offDay: dayOfWeek,
-      }
-    });
+    const staticOffDayCount = hasWeeklyOffDay(dayOfWeek)
+      ? await prisma.user.count({ where: { isActive: true, offDay: dayOfWeek } })
+      : 0;
 
     // Check if today is a public holiday
     const isPublicHoliday = await prisma.publicHoliday.findFirst({

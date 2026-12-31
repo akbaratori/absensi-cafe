@@ -92,7 +92,7 @@ const UserModal = ({ isOpen, onClose, user = null, draft = null, onSuccess }) =>
                 shiftId: user.shiftId || '',
                 employeeId: user.employeeId || '',
                 hourlyRate: user.hourlyRate || 0,
-                offDay: user.offDay !== undefined ? user.offDay : 0,
+                offDay: user.offDay ?? null,
                 department: user.department || 'BAR',
                 ...partTimeFieldsOf(user),
             });
@@ -108,7 +108,7 @@ const UserModal = ({ isOpen, onClose, user = null, draft = null, onSuccess }) =>
                 shiftId: '',
                 employeeId: '',
                 hourlyRate: 0,
-                offDay: 0,
+                offDay: null,
                 department: 'BAR',
                 ...PART_TIME_DEFAULTS,
                 ...draft,
@@ -161,7 +161,7 @@ const UserModal = ({ isOpen, onClose, user = null, draft = null, onSuccess }) =>
                 if (dataToUpdate.hourlyRate) {
                     dataToUpdate.hourlyRate = parseInt(dataToUpdate.hourlyRate, 10);
                 }
-                if (dataToUpdate.offDay !== undefined) {
+                if (dataToUpdate.offDay != null) {
                     dataToUpdate.offDay = parseInt(dataToUpdate.offDay, 10);
                 }
 
@@ -183,7 +183,7 @@ const UserModal = ({ isOpen, onClose, user = null, draft = null, onSuccess }) =>
                 if (dataToCreate.hourlyRate) {
                     dataToCreate.hourlyRate = parseInt(dataToCreate.hourlyRate, 10);
                 }
-                if (dataToCreate.offDay !== undefined) {
+                if (dataToCreate.offDay != null) {
                     dataToCreate.offDay = parseInt(dataToCreate.offDay, 10);
                 }
                 applyEmploymentFields(dataToCreate);

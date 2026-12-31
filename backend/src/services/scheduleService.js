@@ -1,5 +1,6 @@
 const { AppError, ErrorCodes } = require('../utils/AppError');
 const prisma = require('../utils/database');
+const { hasWeeklyOffDay, isWeeklyOffDay } = require('../utils/weeklyOffDay');
 const { isPartTime } = require('../utils/partTime');
 
 /**
@@ -477,7 +478,7 @@ class ScheduleService {
                     if (existingEntry !== undefined) {
                         isOff = existingEntry.isOffDay;
                     } else {
-                        isOff = current.getUTCDay() === user.offDay;
+                        isOff = isWeeklyOffDay(user.offDay, current.getUTCDay());
                     }
                     staffOffStatus[user.id] = isOff;
                     if (!isOff) workingStaffIds.push(user.id);
@@ -709,7 +710,7 @@ class ScheduleService {
                 const shiftPattern = user.shiftId ? [user.shiftId] : [1];
                 await this.generateSchedule(userId, startDateStr, months, {
                     shiftPattern,
-                    baseOffDay: user.offDay ?? 0,
+                    baseOffDay: hasWeeklyOffDay(user.offDay) ? user.offDay : -1, // -1 = tanpa libur tetap
                     rotateOffDay: true
                 });
 

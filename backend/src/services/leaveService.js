@@ -1,4 +1,5 @@
 const prisma = require('../utils/database');
+const { hasWeeklyOffDay } = require('../utils/weeklyOffDay');
 const { ErrorCodes } = require('../utils/AppError');
 
 class LeaveService {
@@ -167,7 +168,7 @@ class LeaveService {
             where: { id: userId },
             select: { offDay: true },
         });
-        if (userOffDay?.offDay != null) {
+        if (hasWeeklyOffDay(userOffDay?.offDay)) {
             const daysPast = parseInt(todayStr.slice(8, 10), 10) || 0;
             const mm = String(month).padStart(2, '0');
             for (let d = 1; d <= daysPast; d++) {

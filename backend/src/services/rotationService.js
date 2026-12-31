@@ -1,5 +1,6 @@
 const { AppError } = require('../utils/AppError');
 const prisma = require('../utils/database');
+const { isWeeklyOffDay } = require('../utils/weeklyOffDay');
 const { loadShiftMapByNumber, parseShiftNumber } = require('../utils/shiftResolver');
 const { loadReplacements, ownerOnDate, inactiveDatesInWeek } = require('../utils/employeeReplacement');
 
@@ -2193,17 +2194,13 @@ class RotationService {
       if (r.targetUserId === userId && dateISOs.includes(offISO)) mark(offISO);
     }
 
-    // 3. User.offDay (recurring weekly day-off index 0=Sun..6=Sat)
-    // offDay=0 (Sunday) is now valid — Sunday can be a day off.
-    // We only skip users whose offDay is null/undefined (not explicitly set).
+    // 3. User.offDay (libur mingguan tetap)
     const user = await prisma.user.findUnique({
       where: { id: userId },
       select: { offDay: true },
     });
     for (const d of dates) {
-      const dow = d.getUTCDay();
-      // Mark off if offDay is explicitly set (0-6) and matches this day
-      if (user && user.offDay !== null && user.offDay !== undefined && user.offDay === dow) {
+      if (isWeeklyOffDay(user?.offDay, d.getUTCDay())) {
         mark(toISO(d));
       }
     }
@@ -2473,9 +2470,7 @@ class RotationService {
       }
     }
 
-    // 3. User.offDay (recurring weekly day-off index: 0=Sun..6=Sat)
-    // NOTE: offDay=0 (Sunday) is now valid — Sunday can be assigned as a day off.
-    // We only skip users whose offDay is null/undefined (DB default not explicitly set).
+    // 3. User.offDay (libur mingguan tetap)
     const users = await prisma.user.findMany({
       where: { id: { in: rosterUserIds } },
       select: { id: true, offDay: true },
@@ -2484,11 +2479,7 @@ class RotationService {
     for (const d of dates) {
       const dow = d.getUTCDay();
       for (const uid of rosterUserIds) {
-        const userOffDay = userOffDayMap.get(uid);
-        // Mark off only if offDay is explicitly set to a valid work day (1-6 = Mon-Sat).
-        // Sunday (0) is a normal work day per business rules, and legacy rows use 0 as
-        // "unset", so 0 must never be treated as an off day here.
-        if (userOffDay !== null && userOffDay !== undefined && userOffDay >= 1 && userOffDay <= 6 && userOffDay === dow) {
+        if (isWeeklyOffDay(userOffDayMap.get(uid), dow)) {
           mark(uid, toISO(d));
         }
       }
@@ -2596,8 +2587,7 @@ class RotationService {
     for (const d of dates) {
       const dow = d.getUTCDay();
       for (const uid of userIds) {
-        const userOffDay = userOffDayMap.get(uid);
-        if (userOffDay === dow) mark(uid, toISO(d));
+        if (isWeeklyOffDay(userOffDayMap.get(uid), dow)) mark(uid, toISO(d));
       }
     }
 
@@ -3116,8 +3106,7 @@ class RotationService {
         // 3) User.offDay mingguan (1-6 valid; 0 = tidak diset, hari kerja)
         if (!isOff) {
           const u = await prisma.user.findUnique({ where: { id: uid }, select: { offDay: true } });
-          const off = u?.offDay;
-          if (off !== null && off !== undefined && off >= 1 && off <= 6 && off === dateObj.getUTCDay()) isOff = true;
+          if (isWeeklyOffDay(u?.offDay, dateObj.getUTCDay())) isOff = true;
         }
 
         // 4) PublicHoliday

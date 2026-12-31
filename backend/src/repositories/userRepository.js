@@ -116,7 +116,7 @@ class UserRepository {
         shiftId: data.shiftId ? parseInt(data.shiftId) : null,
         hourlyRate: data.hourlyRate ? parseInt(data.hourlyRate) : 0,
         employeeId: data.employeeId,
-        offDay: data.offDay === null ? null : data.offDay !== undefined ? parseInt(data.offDay) : 0,
+        offDay: data.offDay == null ? null : parseInt(data.offDay),
         department: data.department || 'BAR',
         ...employmentData(data),
       },
