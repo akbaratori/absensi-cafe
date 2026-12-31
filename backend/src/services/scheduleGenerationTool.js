@@ -85,8 +85,7 @@ async function planPosition(position, weeks) {
     const { rosters, anchor } = rosterByMonth.get(month);
     if (rosters.length === 0) return { emptyRoster: true };
     if (!anchor && !liveAnchor) {
-      const step = rotationService._rotationStep(position, rosters.length);
-      liveAnchor = rotationService._resolveAnchor(withState, monday, rosters.length, step);
+      liveAnchor = rotationService._resolveRosterAnchor(withState, rosters, monday);
     }
     const preview = rotationService.buildRotationPreview(withState, rosters, monday, anchor || liveAnchor);
     // Satu slot bisa dipegang dua orang di minggu penggantian pegawai.

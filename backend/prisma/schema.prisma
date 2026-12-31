@@ -360,6 +360,8 @@ model PositionRoster {
   userId      Int     @map("user_id")
   orderIndex  Int     @map("order_index")
   shiftNumber Int     @default(1) @map("shift_number")
+  // 1/2 = selalu di shift itu; null = ikut rotasi mingguan.
+  fixedShift  Int?    @map("fixed_shift")
   createdAt   DateTime @default(now()) @map("created_at")
 
   position Position @relation(fields: [positionId], references: [id], onDelete: Cascade)
@@ -383,6 +385,7 @@ model PositionRosterMonth {
   userId      Int      @map("user_id")
   orderIndex  Int      @map("order_index")
   shiftNumber Int      @default(1) @map("shift_number")
+  fixedShift  Int?     @map("fixed_shift")
   createdAt   DateTime @default(now()) @map("created_at")
 
   position Position @relation(fields: [positionId], references: [id], onDelete: Cascade)
