@@ -27,6 +27,13 @@ const rotationService = {
   deleteRosterMonth: (id, month) =>
     api.delete(`/rotation/${id}/roster-month`, { params: { month } }),
 
+  // Tukar Shift 1 <-> 2 mulai satu bulan. Setelah apply, minggu yang dikembalikan
+  // server wajib digenerate ulang lewat generateWeekWithCheck.
+  getShiftSwapPlan: (id, month) =>
+    api.get(`/rotation/${id}/swap-shifts`, { params: { month } }),
+  applyShiftSwap: (id, month, shift1UserIds) =>
+    api.post(`/rotation/${id}/swap-shifts`, { month, shift1UserIds }),
+
   // Jadwal
   generateWeek: (id, weekStart) =>
     api.post(`/rotation/${id}/generate-week`, { weekStart }),

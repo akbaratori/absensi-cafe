@@ -2,6 +2,7 @@ import { useState, useEffect, useCallback } from 'react';
 import toast from 'react-hot-toast';
 import rotationService from '../../services/rotationService';
 import MonthlyBackupModal from '../../components/admin/MonthlyBackupModal';
+import SwapShiftModal from '../../components/admin/SwapShiftModal';
 import { getUsers } from '../../services/adminService';
 import { getAllShifts, updateShift } from '../../services/shiftService';
 import { formatMonth, monthOptions } from '../../utils/months';
@@ -789,6 +790,7 @@ export default function RotationManagementPage() {
   const [previewWeek, setPreviewWeek] = useState(() => mondayISO(new Date())); // Senin minggu pratinjau
   const [rosterDraft, setRosterDraft] = useState([]); // urutan rotasi di modal (belum disimpan)
   const [monthlyBackupModal, setMonthlyBackupModal] = useState(false);
+  const [swapShiftModal, setSwapShiftModal] = useState(false); // modal "Tukar Shift" (rolling tetap)
   const [shift3, setShift3] = useState(null); // baris "Shift 3" di menu Shift; null = belum ada
   const [shiftRangeModal, setShiftRangeModal] = useState(false); // modal "Ubah Shift" (rentang tanggal)
 
@@ -1247,6 +1249,22 @@ export default function RotationManagementPage() {
     }
   };
 
+  /** Muat ulang roster, pratinjau, dan kalender setelah "Tukar Shift". */
+  const handleShiftSwapped = async ({ scope, shortages }) => {
+    await openPosition(selectedPosition);
+    setUnderstaffed(shortages);
+    try {
+      const res = await rotationService.getMonthSchedule(selectedPosition.id, month);
+      setMonthSchedule(res.data?.data || []);
+      if (scope === 'MONTH' && month !== currentMonthISO()) {
+        const snap = await rotationService.getRosterMonth(selectedPosition.id, month);
+        setMonthRosterSnapshot(snap.data?.data?.roster || []);
+      }
+    } catch {
+      toast.error('Shift sudah ditukar, tapi tampilan gagal dimuat ulang. Segarkan halaman.');
+    }
+  };
+
   const isPartTimeUser = (userId) => users.find((u) => u.id === userId)?.employmentType === 'PART_TIME';
 
   const addToRoster = (user) => {
@@ -1410,7 +1428,15 @@ export default function RotationManagementPage() {
                       </span>
                     )}
                   </h2>
-                  <div className="flex items-center gap-1.5">
+                  <div className="flex flex-wrap items-center justify-end gap-1.5">
+                    <button
+                      onClick={() => (month ? setSwapShiftModal(true) : toast.error('Pilih bulan dulu'))}
+                      disabled={generating || !roster.length}
+                      className="px-3 py-1.5 bg-indigo-600 text-white rounded-lg hover:bg-indigo-700 text-xs font-medium disabled:opacity-50"
+                      title="Tukar semua pegawai Shift 1 dengan Shift 2, rolling mingguan tetap jalan"
+                    >
+                      ⇄ Tukar Shift
+                    </button>
                     <button
                       onClick={() => setShiftRangeModal(true)}
                       className="px-3 py-1.5 bg-blue-600 text-white rounded-lg hover:bg-blue-700 text-xs font-medium"
@@ -1987,6 +2013,17 @@ export default function RotationManagementPage() {
           onSaved={(saved) => setUnderstaffed((prev) => prev && prev.filter(
             (u) => !saved.some((s) => s.date === u.date && s.shiftNumber === u.shiftNumber),
           ))}
+        />
+      )}
+
+      {/* ─── Modal Tukar Shift (rolling tetap) ─── */}
+      {swapShiftModal && selectedPosition && (
+        <SwapShiftModal
+          position={selectedPosition}
+          month={month}
+          onMonthChange={setMonth}
+          onClose={() => setSwapShiftModal(false)}
+          onSwapped={handleShiftSwapped}
         />
       )}
 

@@ -63,6 +63,10 @@ router.post('/:id/roster', authorize('ADMIN'), rotationController.setRoster);
 router.post('/:id/roster/insert', authorize('ADMIN'), rotationController.insertRosterMember);
 router.post('/:id/roster/remove', authorize('ADMIN'), rotationController.removeRosterMember);
 
+// Tukar Shift 1 <-> 2 (rolling tetap jalan): pratinjau lalu terapkan ke roster
+router.get('/:id/swap-shifts', authorize('ADMIN'), rotationController.getShiftSwapPlan);
+router.post('/:id/swap-shifts', authorize('ADMIN'), rotationController.applyShiftSwap);
+
 // Schedule generation & viewing (ADMIN + EMPLOYEE can view)
 router.post('/:id/generate-week', authorize('ADMIN'), rotationController.generateWeek);
 // Satu minggu + laporan kekurangan staff minggu itu. Dipakai UI "Generate
