@@ -1,5 +1,6 @@
 const rotationService = require('../services/rotationService');
 const teamScheduleService = require('../services/teamScheduleService');
+const rosterShiftSwapService = require('../services/rosterShiftSwapService');
 const prisma = require('../utils/database');
 const { successResponse } = require('../utils/response');
 const { AppError } = require('../utils/AppError');
@@ -350,6 +351,28 @@ class RotationController {
                 parseInt(req.params.id), month
             );
             return successResponse(res, 200, result, 'Roster bulan berhasil dihapus');
+        } catch (err) {
+            next(err);
+        }
+    }
+
+    // GET /:id/swap-shifts?month=YYYY-MM — pratinjau tukar Shift 1 <-> 2 (baca saja)
+    async getShiftSwapPlan(req, res, next) {
+        try {
+            const plan = await rosterShiftSwapService.planSwap(parseInt(req.params.id), req.query.month);
+            return successResponse(res, 200, plan, 'Pratinjau tukar shift berhasil dimuat');
+        } catch (err) {
+            next(err);
+        }
+    }
+
+    // POST /:id/swap-shifts { month, shift1UserIds } — balik shift awal roster.
+    // Jadwalnya lalu digenerate UI per minggu (batas 60 s Vercel).
+    async applyShiftSwap(req, res, next) {
+        try {
+            const { month, shift1UserIds } = req.body;
+            const result = await rosterShiftSwapService.applySwap(parseInt(req.params.id), month, shift1UserIds);
+            return successResponse(res, 200, result, 'Shift roster berhasil ditukar');
         } catch (err) {
             next(err);
         }
