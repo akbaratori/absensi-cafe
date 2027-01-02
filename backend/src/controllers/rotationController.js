@@ -137,6 +137,7 @@ class RotationController {
                 return d;
             };
 
+            let sync;
             if (month) {
                 const [year, mon] = month.split('-').map(Number);
                 const startDate = new Date(Date.UTC(year, mon - 1, 1));
@@ -170,9 +171,7 @@ class RotationController {
                     ...oldOffDays.map((r) => ({ userId: r.userId, date: r.date })),
                     ...offDays.map((item) => ({ userId: parseInt(item.userId), date: item.date })),
                 ];
-                rotationService.syncSchedulesForUserDates(syncPairs).catch((err) =>
-                    console.warn('[saveManualOffDays] sinkron UserSchedule gagal:', err?.message)
-                );
+                sync = await rotationService.syncSchedulesForUserDates(syncPairs);
             } else {
                 const weekStartDate = new Date(weekStart);
 
@@ -198,12 +197,10 @@ class RotationController {
                     ...oldOffDays.map((r) => ({ userId: r.userId, date: r.date })),
                     ...offDays.map((item) => ({ userId: parseInt(item.userId), date: item.date })),
                 ];
-                rotationService.syncSchedulesForUserDates(syncPairs).catch((err) =>
-                    console.warn('[saveManualOffDays] sinkron UserSchedule gagal:', err?.message)
-                );
+                sync = await rotationService.syncSchedulesForUserDates(syncPairs);
             }
 
-            return successResponse(res, 200, null, 'Manual off-days berhasil diperbarui');
+            return successResponse(res, 200, sync, 'Manual off-days berhasil diperbarui');
         } catch (err) {
             next(err);
         }
