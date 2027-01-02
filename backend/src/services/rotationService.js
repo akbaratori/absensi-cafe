@@ -2417,6 +2417,14 @@ class RotationService {
       }
       if (backup) effectiveShift = backup.shiftNumber;
 
+      // Aturan libur yang SAMA dengan Jadwal Lengkap (utils/teamSchedule.js):
+      // baris jadwal menandai libur, ATAU ada sumber libur lain dan tidak ada
+      // keputusan admin (isManualOverride, sudah dibuang dari offSet di atas)
+      // maupun tukar shift yang menyatakan masuk. Hanya melihat baris jadwal
+      // membuat libur yang belum tersinkron tampil sebagai hari masuk.
+      const isOffDay = !backup
+        && (Boolean(userSched?.isOffDay) || (offSet.has(iso) && !swapInfo));
+
       return {
         date: iso,
         shiftNumber: effectiveShift,
@@ -2425,12 +2433,7 @@ class RotationService {
         positionId: backup ? backup.positionId : (s ? s.positionId : null),
         jobdesk: jobdeskByDate.get(iso) || (backup ? (backup.fallbackJobdesk || null) : null),
         temporaryDepartment: userSched ? userSched.temporaryDepartment : null,
-        // UserSchedule is source of truth — already reflects swap/override/regen.
-        // offSet (ManualOffDay, Leave, OffDayRequest, PublicHoliday, User.offDay)
-        // only used as fallback when no UserSchedule row exists.
-        isOffDay: (userSched
-          ? userSched.isOffDay
-          : (offSet.has(iso))) && !backup,
+        isOffDay,
         isBackup: !!backup,
         originalPositionName: backup ? originalPositionName : null,
         // Original roster shift, kept for display so staff sees the change
@@ -3093,10 +3096,27 @@ class RotationService {
    * UserSchedule lama (isOffDay=true) tetap tercoret di jadwal dan memicu
    * backup yang tidak perlu. Method ini hitung ulang status libur dari semua
    * sumber lalu selaraskan UserSchedule + batalkan backup usang.
+   *
+   * Pemanggil WAJIB menunggu (await): di Vercel function dibekukan begitu respons
+   * terkirim, jadi sinkron di latar belakang berhenti di tengah jalan.
+   *
    * @param {Array<{userId:number|string, date:Date|string}>} pairs
+   * @returns {Promise<{synced:number, failed:number}>}
    */
   async syncSchedulesForUserDates(pairs) {
-    if (!Array.isArray(pairs) || pairs.length === 0) return 0;
+    if (!Array.isArray(pairs) || pairs.length === 0) return { synced: 0, failed: 0 };
+
+    // Tanggal berbeda diproses bersamaan supaya sebulan selesai jauh di bawah 60
+    // detik. Dalam satu tanggal tetap berurutan: mencabut libur seseorang bisa
+    // ikut mengubah baris pegawai backup di tanggal yang sama.
+    const byDate = new Map();
+    for (const p of pairs) {
+      const userId = parseInt(p?.userId);
+      if (!userId || !p.date) continue;
+      const iso = p.date instanceof Date ? toISO(p.date) : String(p.date).slice(0, 10);
+      if (!byDate.has(iso)) byDate.set(iso, new Set());
+      byDate.get(iso).add(userId);
+    }
 
     // Peta nomorShift -> baris shift diambil dari NAMA ("Shift 1" -> 1), bukan
     // dari urutan posisi di array. Urutan array hanya benar selama id shift
@@ -3106,14 +3126,10 @@ class RotationService {
     const shiftIdByNumber = new Map([...shiftMap].map(([num, s]) => [num, s.id]));
 
     let synced = 0;
-    for (const p of pairs) {
+    let failed = 0;
+    const syncOne = async (uid, iso) => {
       try {
-        const uid = parseInt(p.userId);
-        if (!uid || !p.date) continue;
-        const dateObj = p.date instanceof Date
-          ? new Date(Date.UTC(p.date.getUTCFullYear(), p.date.getUTCMonth(), p.date.getUTCDate()))
-          : new Date(`${String(p.date).slice(0, 10)}T00:00:00Z`);
-        const iso = toISO(dateObj);
+        const dateObj = new Date(`${iso}T00:00:00Z`);
 
         // ---- Union status libur dari semua sumber (tanpa UserSchedule) ----
         let isOff = false;
@@ -3125,7 +3141,7 @@ class RotationService {
         });
         if (leave) isOff = true;
 
-        // 2) OffDayRequest APPROVED (swap-aware)
+        // 2) OffDayRequest APPROVED (arah tukarnya diatur di offDaysOfRequest)
         if (!isOff) {
           const reqs = await prisma.offDayRequest.findMany({
             where: {
@@ -3136,16 +3152,9 @@ class RotationService {
                 { targetUserId: uid, offDate: dateObj },
               ],
             },
-            select: { userId: true, targetUserId: true, offDate: true, workDate: true },
+            select: { userId: true, targetUserId: true, offDate: true, workDate: true, mode: true },
           });
-          for (const r of reqs) {
-            if (r.targetUserId == null) {
-              if (toISO(r.offDate) === iso) { isOff = true; break; }
-              continue;
-            }
-            if (r.userId === uid && toISO(r.workDate) === iso) { isOff = true; break; }
-            if (r.targetUserId === uid && toISO(r.offDate) === iso) { isOff = true; break; }
-          }
+          isOff = reqs.flatMap(offDaysOfRequest).some((o) => o.userId === uid && o.date === iso);
         }
 
         // 3) User.offDay mingguan (1-6 valid; 0 = tidak diset, hari kerja)
@@ -3208,10 +3217,21 @@ class RotationService {
         }
         synced += 1;
       } catch (err) {
-        console.warn(`[rotation] Gagal sinkron UserSchedule ${p.userId} @ ${p.date}:`, err?.message);
+        failed += 1;
+        console.warn(`[rotation] Gagal sinkron UserSchedule ${uid} @ ${iso}:`, err?.message);
       }
-    }
-    return synced;
+    };
+
+    const queue = [...byDate];
+    const worker = async () => {
+      while (queue.length) {
+        const [iso, userIds] = queue.shift();
+        for (const uid of userIds) await syncOne(uid, iso);
+      }
+    };
+    // 4 pekerja: di bawah batas 5 koneksi database per function.
+    await Promise.all(Array.from({ length: 4 }, worker));
+    return { synced, failed };
   }
 
   /**

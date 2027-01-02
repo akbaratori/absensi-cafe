@@ -258,8 +258,13 @@ export default function ManualOffDayPanel({ roster }) {
   const handleSave = async () => {
     setLoading(true);
     try {
-      await rotationService.saveManualOffDaysMonth(monthStr, offDays);
-      toast.success('Hari libur berhasil disimpan');
+      const res = await rotationService.saveManualOffDaysMonth(monthStr, offDays);
+      const failed = res.data?.data?.failed || 0;
+      if (failed) {
+        toast.error(`Hari libur tersimpan, tapi ${failed} jadwal pegawai belum ikut diperbarui. Klik simpan sekali lagi.`, { duration: 7000 });
+      } else {
+        toast.success('Hari libur berhasil disimpan');
+      }
     } catch (err) {
       toast.error('Gagal menyimpan: ' + (err.response?.data?.message || err.message));
     } finally {
